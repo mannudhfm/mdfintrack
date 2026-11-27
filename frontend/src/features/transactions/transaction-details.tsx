@@ -10,7 +10,6 @@ import {
   transactionCategory,
 } from "@/features/financial/calculations";
 import {
-  eventNames,
   transactionLabels,
   type Transaction,
 } from "@/features/financial/model";
@@ -21,15 +20,18 @@ export function TransactionDetails({
   onClose,
   onEdit,
   onDelete,
+  onRefund,
+  onDetach,
 }: {
   row: Transaction;
   onClose: () => void;
   onEdit?: () => void;
   onDelete?: () => void;
+  onRefund?: () => void;
+  onDetach?: () => void;
 }) {
-  const { transactions, accounts, categories } = useAppSelector(
-    (state) => state.financial.data,
-  );
+  const { transactions, accounts, categories, events, vendors, contributions } =
+    useAppSelector((state) => state.financial.data);
   const index = indexById(transactions);
   const expense = originalExpense(row, index);
   const group = transactionCategory(row, index);
@@ -52,9 +54,12 @@ export function TransactionDetails({
     ["Payment method", row.paymentMethod],
     [
       "Source",
-      { demo: "Demo seed", manual: "Manual entry", statement: "Statement" }[
-        row.source
-      ],
+      {
+        demo: "Demo seed",
+        manual: "Manual entry",
+        statement: "Statement",
+        statement_import: "Demo statement import",
+      }[row.source],
     ],
     ["Category", category?.name ?? "—"],
     ["Subcategory", sub?.name ?? "—"],
@@ -65,7 +70,25 @@ export function TransactionDetails({
   ];
   if (row.type === "transfer")
     facts.push(["Destination account", accountName(row.destinationAccountId)]);
-  if (expense?.eventId) facts.push(["Event", eventNames[expense.eventId]]);
+  const eventId =
+    expense?.eventId ?? (row.type === "income" ? row.eventId : undefined);
+  if (eventId)
+    facts.push(["Event", events.find(({ id }) => id === eventId)?.name ?? "—"]);
+  if (expense?.vendorId)
+    facts.push([
+      "Vendor",
+      vendors.find(({ id }) => id === expense.vendorId)?.name ?? "—",
+    ]);
+  if (row.type === "income" && row.contributionId)
+    facts.push([
+      "Contribution",
+      contributions.find(({ id }) => id === row.contributionId)?.name ?? "—",
+    ]);
+  if (row.statement)
+    facts.push(
+      ["Original statement description", row.statement.description],
+      ["Import batch", row.statement.batchId],
+    );
   if (row.type === "refund" && expense)
     facts.push([
       "Original expense",
@@ -91,8 +114,12 @@ export function TransactionDetails({
           </div>
         ))}
       </dl>
-      {(onEdit || onDelete) && (
+      {(onEdit || onDelete || onRefund || onDetach) && (
         <div className="finance-actions">
+          {onRefund && <Button onClick={onRefund}>Record refund</Button>}
+          {onDetach && (
+            <Button onClick={onDetach}>Remove event association</Button>
+          )}
           {onEdit && <Button onClick={onEdit}>Edit transaction</Button>}
           {onDelete && (
             <Button className="negative" onClick={onDelete}>

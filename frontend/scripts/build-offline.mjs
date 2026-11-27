@@ -8,16 +8,30 @@ const template = await readFile(
   new URL("./sw-template.js", import.meta.url),
   "utf8",
 );
+const rootAssets = new Set([
+  "/index.html",
+  "/manifest.webmanifest",
+  "/icon.svg",
+  "/icon-192.png",
+  "/icon-512.png",
+  "/icon-maskable.png",
+]);
 const files = (await readdir(dist, { recursive: true, withFileTypes: true }))
-  .filter((entry) => entry.isFile() && entry.name !== "sw.js")
+  .filter((entry) => entry.isFile())
   .map((entry) => join(entry.parentPath, entry.name))
-  .sort();
-const urls = files.map(
-  (file) => "/" + file.slice(dist.length).replaceAll("\\", "/"),
-);
+  .sort()
+  .map((file) => ({
+    file,
+    url: "/" + file.slice(dist.length).replaceAll("\\", "/"),
+  }))
+  .filter(
+    ({ url }) =>
+      rootAssets.has(url) || /^\/assets\/[^/]+\.(js|css|woff2?)$/i.test(url),
+  );
+const urls = files.map(({ url }) => url);
 const hash = createHash("sha256").update(template);
-for (const [index, file] of files.entries())
-  hash.update(urls[index]).update(await readFile(file));
+for (const { file, url } of files)
+  hash.update(url).update(await readFile(file));
 await writeFile(
   join(dist, "sw.js"),
   template

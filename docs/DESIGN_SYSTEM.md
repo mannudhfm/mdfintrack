@@ -5,3 +5,5 @@ Semantic CSS variables are defined in `frontend/src/styles/index.css`. Dark mode
 Inter Variable is bundled locally. Use grouped tabular INR values for comparisons. Panel corners use 14px radii, controls use 8–9px, and chart gridlines use the border token. Fields, buttons, links, and drawer controls support visible keyboard focus. Honor reduced motion and mobile safe-area insets.
 
 Phase 2 module layouts use `styles/finance.css` and shared stat, icon, dialog, and transaction display components. Type labels accompany amount signs and colors. Dialogs trap focus and return focus to the trigger or main content. A category donut displays positive net category slices. Its center total and category rows include refund credits.
+
+Phase 3 builds on the same tokens through `styles/phase3.css`. Event tabs use selected state and arrow-key navigation. Wizard steps announce the current stage and receive focus on navigation. Duplicate and extraction states use text labels alongside color.

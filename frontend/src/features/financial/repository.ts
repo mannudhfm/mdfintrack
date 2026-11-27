@@ -1,9 +1,9 @@
-import { restoreDataset } from "./integrity";
+import { migrateV1, restoreDataset } from "./integrity";
 import { createDemoDataset } from "./seed";
 import { monthSchema, type Dataset } from "./model";
 
 export const STORAGE_KEY = "mdft-finance";
-const VERSION = 1;
+const VERSION = 2;
 type FinanceStorage = Pick<Storage, "getItem" | "setItem">;
 export type RestoreResult = {
   data: Dataset;
@@ -28,10 +28,13 @@ export function financialRepository(
           typeof envelope === "object" &&
           envelope !== null &&
           "version" in envelope &&
-          envelope.version === VERSION &&
+          (envelope.version === VERSION || envelope.version === 1) &&
           "data" in envelope
         ) {
-          const data = restoreDataset(envelope.data);
+          const data =
+            envelope.version === 1
+              ? migrateV1(envelope.data)
+              : restoreDataset(envelope.data);
           const selected = monthSchema.safeParse(
             "month" in envelope ? envelope.month : undefined,
           );
@@ -39,7 +42,7 @@ export function financialRepository(
             return {
               data,
               month: selected.success ? selected.data : undefined,
-              initialized: true,
+              initialized: envelope.version === VERSION,
             };
         }
       } catch {
@@ -57,21 +60,25 @@ export function financialRepository(
         blocked: true,
       };
     },
-    save(data: Dataset, month: string) {
+    save(data: Dataset, month: string, requireDurable = false) {
       try {
         const adapter = storage();
         if (
           expected !== undefined &&
           adapter.getItem(STORAGE_KEY) !== expected
         ) {
-          return "Another tab changed browser data. This tab’s changes are in memory only. Refresh to load the saved ledger.";
+          return requireDurable
+            ? "Another tab changed browser data. Refresh to load the saved ledger."
+            : "Another tab changed browser data. This tab’s changes are in memory only. Refresh to load the saved ledger.";
         }
         const value = JSON.stringify({ version: VERSION, data, month });
         adapter.setItem(STORAGE_KEY, value);
         expected = value;
         return undefined;
       } catch {
-        return "Browser storage could not save these changes. They are available for this session only.";
+        return requireDurable
+          ? "Browser storage could not save this import operation."
+          : "Browser storage could not save these changes. They are available for this session only.";
       }
     },
   };

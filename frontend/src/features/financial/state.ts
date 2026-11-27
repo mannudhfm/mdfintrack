@@ -8,12 +8,24 @@ import {
 } from "./integrity";
 import {
   UNCATEGORIZED,
+  eventSchema,
+  allocationSchema,
+  vendorSchema,
+  contributionSchema,
+  merchantRuleSchema,
+  CONTRIBUTION_CATEGORY,
+  type EventRecord,
+  type EventAllocation,
+  type EventVendor,
+  type EventContribution,
+  type MerchantRule,
   type Account,
   type Category,
   type Dataset,
   type Transaction,
 } from "./model";
 import { createDemoDataset } from "./seed";
+import { acceptsNewEventEntries, eventFinancials } from "./event-calculations";
 
 export type FinancialCommand =
   | { kind: "save-transaction"; row: Transaction }
@@ -21,6 +33,23 @@ export type FinancialCommand =
   | { kind: "assign-category"; ids: string[]; categoryId: string }
   | { kind: "save-category"; category: Category }
   | { kind: "save-account"; account: Account }
+  | { kind: "save-event"; event: EventRecord; allowOverrun?: boolean }
+  | {
+      kind: "save-allocation";
+      allocation: EventAllocation;
+      allowOverrun?: boolean;
+    }
+  | { kind: "save-vendor"; vendor: EventVendor }
+  | { kind: "save-contribution"; contribution: EventContribution }
+  | {
+      kind: "assign-event";
+      transactionId: string;
+      eventId?: string;
+      detachLinks?: boolean;
+      updatedAt: string;
+    }
+  | { kind: "save-rule"; rule: MerchantRule }
+  | { kind: "delete-rule"; id: string }
   | { kind: "reset" };
 
 export type FinancialState = {
@@ -49,6 +78,49 @@ export function applyFinancialCommand(
       if (!parsed.success) return "Enter valid transaction details.";
       const row = parsed.data;
       const existing = data.transactions.find(({ id }) => id === row.id);
+      if (!existing && row.source === "statement_import")
+        return "Statement transactions must be confirmed as a batch.";
+      if ((row.type === "expense" || row.type === "income") && row.eventId) {
+        const previous =
+          existing?.type === "expense" || existing?.type === "income"
+            ? existing
+            : undefined;
+        const event = data.events.find(({ id }) => id === row.eventId);
+        if (
+          !event ||
+          (previous?.eventId !== row.eventId && !acceptsNewEventEntries(event))
+        )
+          return "Choose an event that accepts new entries.";
+        if (row.type === "expense") {
+          const old = previous?.type === "expense" ? previous : undefined;
+          if (
+            row.vendorId &&
+            old?.vendorId !== row.vendorId &&
+            data.vendors.find(({ id }) => id === row.vendorId)?.cancelled
+          )
+            return "This vendor commitment is cancelled.";
+          if (
+            row.allocationId &&
+            old?.allocationId !== row.allocationId &&
+            data.allocations.find(({ id }) => id === row.allocationId)?.archived
+          )
+            return "Choose an active allocation.";
+        } else if (
+          row.contributionId &&
+          (previous?.type !== "income" ||
+            previous.contributionId !== row.contributionId) &&
+          data.contributions.find(({ id }) => id === row.contributionId)
+            ?.cancelled
+        )
+          return "This contribution is cancelled.";
+      }
+      if (
+        existing?.type === "income" &&
+        existing.contributionId &&
+        (row.type !== "income" ||
+          existing.contributionId !== row.contributionId)
+      )
+        return "Keep the receipt linked to its contribution.";
       if (
         data.accounts.find(({ id }) => id === row.accountId)?.archived &&
         existing?.accountId !== row.accountId
@@ -85,6 +157,8 @@ export function applyFinancialCommand(
             ...row,
             source: existing.source,
             externalId: existing.externalId,
+            statement: existing.statement,
+            editRevision: (existing.editRevision ?? 0) + 1,
             createdAt: existing.createdAt,
           }
         : row;
@@ -139,6 +213,7 @@ export function applyFinancialCommand(
                     ? row.subcategoryId
                     : undefined,
                 updatedAt,
+                editRevision: (row.editRevision ?? 0) + 1,
               }
             : row,
         ),
@@ -197,6 +272,139 @@ export function applyFinancialCommand(
           : "Account updated.";
       break;
     }
+    case "save-event": {
+      const parsed = eventSchema.safeParse(command.event);
+      if (!parsed.success)
+        return "Enter a valid event name, dates, and budget.";
+      const event = parsed.data;
+      const existing = data.events.find(({ id }) => id === event.id);
+      const allocated = data.allocations
+        .filter((item) => item.eventId === event.id && !item.archived)
+        .reduce((sum, item) => sum + item.amount, 0);
+      if (
+        !command.allowOverrun &&
+        existing?.budget !== event.budget &&
+        event.budget !== null &&
+        event.budget <
+          Math.max(allocated, eventFinancials(data, event.id).netSpent)
+      )
+        return "Confirm the budget overrun before saving.";
+      next = { ...data, events: replace(data.events, event) };
+      message = existing
+        ? event.archived && !existing.archived
+          ? "Event archived."
+          : "Event updated."
+        : "Event created.";
+      break;
+    }
+    case "save-allocation": {
+      const parsed = allocationSchema.safeParse(command.allocation);
+      if (!parsed.success) return "Enter a valid allocation label and amount.";
+      const allocation = parsed.data;
+      const previous = data.allocations.find(({ id }) => id === allocation.id);
+      const event = data.events.find(({ id }) => id === allocation.eventId);
+      if (!event || (previous && previous.eventId !== allocation.eventId))
+        return "An allocation must remain with its event.";
+      const allocations = replace(data.allocations, allocation);
+      const total = allocations
+        .filter((item) => item.eventId === event.id && !item.archived)
+        .reduce((sum, item) => sum + item.amount, 0);
+      if (
+        !command.allowOverrun &&
+        !allocation.archived &&
+        (!previous ||
+          previous.amount < allocation.amount ||
+          previous.archived) &&
+        event.budget !== null &&
+        total > event.budget
+      )
+        return "Confirm the budget overrun before saving.";
+      next = { ...data, allocations };
+      message = allocation.archived
+        ? "Allocation removed."
+        : "Allocation saved.";
+      break;
+    }
+    case "save-vendor": {
+      const parsed = vendorSchema.safeParse(command.vendor);
+      if (!parsed.success) return "Enter valid vendor and payment details.";
+      const previous = data.vendors.find(({ id }) => id === parsed.data.id);
+      if (previous && previous.eventId !== parsed.data.eventId)
+        return "A vendor must remain with its event.";
+      next = { ...data, vendors: replace(data.vendors, parsed.data) };
+      message = "Vendor commitment saved.";
+      break;
+    }
+    case "save-contribution": {
+      const parsed = contributionSchema.safeParse(command.contribution);
+      if (!parsed.success)
+        return "Enter a valid contributor and promised amount.";
+      const previous = data.contributions.find(
+        ({ id }) => id === parsed.data.id,
+      );
+      if (previous && previous.eventId !== parsed.data.eventId)
+        return "A contribution must remain with its event.";
+      next = {
+        ...data,
+        contributions: replace(data.contributions, parsed.data),
+      };
+      message = "Contribution promise saved.";
+      break;
+    }
+    case "assign-event": {
+      const row = data.transactions.find(
+        ({ id }) => id === command.transactionId,
+      );
+      if (row?.type !== "expense") return "Choose an existing expense.";
+      if (row.eventId === command.eventId)
+        return "This expense already has that association.";
+      if ((row.vendorId || row.allocationId) && !command.detachLinks)
+        return "Confirm removal of the existing vendor or allocation link.";
+      return applyFinancialCommand(data, {
+        kind: "save-transaction",
+        row: {
+          ...row,
+          eventId: command.eventId,
+          vendorId: undefined,
+          allocationId: undefined,
+          updatedAt: command.updatedAt,
+        },
+      });
+    }
+    case "save-rule": {
+      const parsed = merchantRuleSchema.safeParse(command.rule);
+      if (
+        !parsed.success ||
+        !parsed.data.match.normalize("NFKC").match(/[\p{L}\p{N}]/u)
+      )
+        return "Enter a valid merchant rule.";
+      const category = data.categories.find(
+        ({ id }) => id === parsed.data.categoryId,
+      );
+      const subcategory = category?.subcategories.find(
+        ({ id }) => id === parsed.data.subcategoryId,
+      );
+      if (
+        parsed.data.active &&
+        (category?.archived ||
+          subcategory?.archived ||
+          category?.id === CONTRIBUTION_CATEGORY)
+      )
+        return "Choose an active category available for statement transactions.";
+      next = {
+        ...data,
+        merchantRules: replace(data.merchantRules, parsed.data),
+      };
+      message = "Merchant rule saved.";
+      break;
+    }
+    case "delete-rule":
+      next = {
+        ...data,
+        merchantRules: data.merchantRules.filter(({ id }) => id !== command.id),
+      };
+      message = "Merchant rule deleted.";
+      break;
     case "reset":
       return { data: createDemoDataset(), message: "Demo data reset." };
   }
@@ -231,7 +439,17 @@ const slice = createSlice({
     dismissNotice(state) {
       state.notice = undefined;
     },
+    commitDurable(
+      state,
+      action: PayloadAction<{ data: Dataset; message: string }>,
+    ) {
+      state.data = action.payload.data;
+      state.notice = { message: action.payload.message, error: false };
+      state.storageIssue = undefined;
+      state.revision++;
+    },
   },
 });
-export const { execute, storageStatus, dismissNotice } = slice.actions;
+export const { execute, storageStatus, dismissNotice, commitDurable } =
+  slice.actions;
 export const financialReducer = slice.reducer;

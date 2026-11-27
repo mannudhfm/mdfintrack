@@ -9,6 +9,8 @@ Use npm, Vite, Tailwind CSS, React Router, Redux Toolkit, Recharts, Lucide, Reac
 - Keep transient UI state local. Save financial changes as validated commands and persist through `src/features/financial/repository.ts`. Keep record IDs, source, and original transaction references stable.
 - Preserve keyboard focus and semantic labels. Use design tokens for both themes and check layouts down to a 320px viewport.
 - Use fictional demo data. Keep statement documents and environment files out of Git.
-- Obtain explicit approval before starting Phase 3. Leave the local repository without remotes unless the user requests one.
+- Keep vendor and contribution actuals in the shared ledger. Store draft import rows only in the wizard. Keep file selection limited to metadata and use demo fixtures for extraction.
+- Validate a full import or undo, save through the versioned repository, and publish the resulting state to Redux only after the save succeeds.
+- Obtain explicit approval before starting Phase 4. Leave the local repository without remotes unless the user requests one.
 
 Start with [README](README.md), [product requirements](docs/PRODUCT_REQUIREMENTS.md), [UI design](docs/UI_DESIGN.md), [design system](docs/DESIGN_SYSTEM.md), [implementation plan](docs/IMPLEMENTATION_PLAN.md), and [project status](docs/PROJECT_STATUS.md). Update status when scope, verification, or known issues change.

@@ -50,6 +50,7 @@ import {
 } from "@/features/financial/model";
 import { TransactionDetails } from "@/features/transactions/transaction-details";
 import { dayLabel, inr, monthLabel } from "@/utils/format";
+import { contributionIncome } from "@/features/financial/event-calculations";
 
 const TransactionForm = lazy(
   () => import("@/features/transactions/transaction-form"),
@@ -230,6 +231,7 @@ export function MonthlyExpensesPage() {
   const ledger = data.transactions;
   const index = indexById(ledger);
   const entries = valid ? withinRange(ledger, range) : [];
+  const contributions = contributionIncome(entries);
   const prior = valid ? withinRange(ledger, priorRange) : [];
   const full = summarizeLedger(entries, index);
   const summary = summarizeLedger(entries, index, scope);
@@ -408,6 +410,8 @@ export function MonthlyExpensesPage() {
               ? dayLabel(range.from) + " – " + dayLabel(range.to)
               : monthLabel(month)}{" "}
             · {scopeLabels[scope]}
+            {contributions > 0 &&
+              " · " + inr(contributions) + " event contribution income"}
           </p>
           <SummaryCards
             items={[

@@ -65,6 +65,126 @@ const text = z.string().max(500);
 const color = z.string().regex(/^#[\da-f]{6}$/i);
 const icon = z.enum(iconNames);
 const base = { id, name, archived: z.boolean() };
+const budgetMoney = moneySchema.min(0);
+export const eventTypes = [
+  "Wedding",
+  "Birthday",
+  "Family function",
+  "Festival",
+  "Trip",
+  "Vehicle purchase",
+  "House construction",
+  "Home renovation",
+  "Other",
+] as const;
+export const eventStatuses = [
+  "Planned",
+  "In progress",
+  "Completed",
+  "Cancelled",
+] as const;
+export const eventSchema = z
+  .object({
+    ...base,
+    type: z.enum(eventTypes),
+    status: z.enum(eventStatuses),
+    description: text,
+    notes: text,
+    location: z.string().max(120),
+    color,
+    icon,
+    start: dateSchema,
+    end: dateSchema,
+    budget: budgetMoney.nullable(),
+  })
+  .refine(
+    (item) => item.end >= item.start,
+    "Event end cannot precede its start.",
+  );
+export const allocationSchema = z.object({
+  id,
+  eventId: id,
+  label: name,
+  categoryId: id.optional(),
+  subcategoryId: id.optional(),
+  amount: budgetMoney,
+  archived: z.boolean(),
+});
+export const vendorSchema = z.object({
+  id,
+  eventId: id,
+  name,
+  service: name,
+  categoryId: id,
+  agreed: budgetMoney,
+  contact: z.string().max(120),
+  due: dateSchema,
+  notes: text,
+  cancelled: z.boolean(),
+});
+export const contributionSchema = z.object({
+  id,
+  eventId: id,
+  name,
+  promised: positiveMoney,
+  notes: text,
+  cancelled: z.boolean(),
+});
+export const directions = ["debit", "credit"] as const;
+export const merchantRuleSchema = z.object({
+  id,
+  match: name,
+  mode: z.enum(["exact", "contains"]),
+  direction: z.enum(directions),
+  accountId: id.optional(),
+  categoryId: id,
+  subcategoryId: id.optional(),
+  priority: z.number().int().min(0).max(999),
+  active: z.boolean(),
+});
+export const statementTypes = ["bank", "credit"] as const;
+export const statementMetadataSchema = z.object({
+  batchId: id,
+  accountId: id,
+  institution: name,
+  statementKey: id,
+  rowId: id,
+  reference: id.optional(),
+  description: text,
+  originalDate: dateSchema.optional(),
+  direction: z.enum(directions),
+  fingerprint: z.string().min(1).max(1000),
+  importedAt: z.iso.datetime(),
+});
+export const importBatchSchema = z.object({
+  id,
+  name,
+  statementKey: id,
+  institution: name,
+  accountId: id,
+  period: monthSchema,
+  statementType: z.enum(statementTypes),
+  importedAt: z.iso.datetime(),
+  undoneAt: z.iso.datetime().optional(),
+  extracted: z.number().int().nonnegative(),
+  skippedDuplicates: z.number().int().nonnegative(),
+  receipts: z.array(
+    z.object({
+      id,
+      fingerprint: z.string().min(1).max(1000),
+      key: z.string().max(800),
+      referenceKey: z.string().max(800).optional(),
+      snapshot: z.string().min(1),
+    }),
+  ),
+});
+export type EventRecord = z.infer<typeof eventSchema>;
+export type EventAllocation = z.infer<typeof allocationSchema>;
+export type EventVendor = z.infer<typeof vendorSchema>;
+export type EventContribution = z.infer<typeof contributionSchema>;
+export type MerchantRule = z.infer<typeof merchantRuleSchema>;
+export type ImportBatch = z.infer<typeof importBatchSchema>;
+export type StatementMetadata = z.infer<typeof statementMetadataSchema>;
 export const subcategorySchema = z.object(base);
 export const categorySchema = z.object({
   ...base,
@@ -97,8 +217,10 @@ const movement = {
   description: text,
   notes: text,
   paymentMethod: z.enum(paymentMethods),
-  source: z.enum(["demo", "manual", "statement"]),
+  source: z.enum(["demo", "manual", "statement", "statement_import"]),
   externalId: id.optional(),
+  statement: statementMetadataSchema.optional(),
+  editRevision: z.number().int().nonnegative().optional(),
   createdAt: z.iso.datetime(),
   updatedAt: z.iso.datetime(),
 };
@@ -110,12 +232,16 @@ export const transactionSchema = z.discriminatedUnion("type", [
     subcategoryId: id.optional(),
     expenseClassification: z.enum(classifications),
     eventId: id.optional(),
+    vendorId: id.optional(),
+    allocationId: id.optional(),
   }),
   z.object({
     ...movement,
     type: z.literal("income"),
     categoryId: id,
     subcategoryId: id.optional(),
+    eventId: id.optional(),
+    contributionId: id.optional(),
   }),
   z.object({
     ...movement,
@@ -128,10 +254,18 @@ export const transactionSchema = z.discriminatedUnion("type", [
     originalTransactionId: id,
   }),
 ]);
-export const datasetSchema = z.object({
+export const legacyDatasetSchema = z.object({
   transactions: z.array(transactionSchema),
   accounts: z.array(accountSchema),
   categories: z.array(categorySchema),
+});
+export const datasetSchema = legacyDatasetSchema.extend({
+  events: z.array(eventSchema),
+  allocations: z.array(allocationSchema),
+  vendors: z.array(vendorSchema),
+  contributions: z.array(contributionSchema),
+  merchantRules: z.array(merchantRuleSchema),
+  importBatches: z.array(importBatchSchema),
 });
 export type Dataset = z.infer<typeof datasetSchema>;
 export type Transaction = z.infer<typeof transactionSchema>;
@@ -168,9 +302,7 @@ export type FinancialSummary = {
 };
 export const UNCATEGORIZED = "category-others";
 export const EVENT_ID = "family-celebration";
-export const eventNames: Record<string, string> = {
-  [EVENT_ID]: "Family Celebration",
-};
+export const CONTRIBUTION_CATEGORY = "income-event-contribution";
 export const accountLabels: Record<AccountType, string> = {
   bank: "Bank account",
   savings: "Savings account",

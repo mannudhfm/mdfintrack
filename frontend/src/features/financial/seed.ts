@@ -6,12 +6,12 @@ import {
 import {
   EVENT_ID,
   UNCATEGORIZED,
-  eventNames,
   palette,
   type Account,
   type Category,
   type Dataset,
 } from "./model";
+import { phaseThreeCollections, withContributionCategory } from "./event-seed";
 
 const names = Object.keys(
   legacyCategories,
@@ -49,9 +49,6 @@ export const demoBudgetLimits = Object.fromEntries(
     value,
   ]),
 );
-export const demoEvents = [
-  { id: EVENT_ID, name: eventNames[EVENT_ID], budget: 3200000 },
-];
 
 const categories: Category[] = [
   ...names,
@@ -121,9 +118,13 @@ const accounts: Account[] = [
 }));
 
 export function createDemoDataset(): Dataset {
+  const activeCategories = withContributionCategory(
+    structuredClone(categories),
+  );
   return {
     accounts: structuredClone(accounts),
-    categories: structuredClone(categories),
+    categories: activeCategories,
+    ...phaseThreeCollections(activeCategories, true),
     transactions: openingLedger.map(
       (entry): Dataset["transactions"][number] => {
         const type = entry.type;

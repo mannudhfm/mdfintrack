@@ -3,11 +3,12 @@ import {
   createSlice,
   type PayloadAction,
 } from "@reduxjs/toolkit";
-import { useDispatch, useSelector } from "react-redux";
+import { useDispatch, useSelector, useStore } from "react-redux";
 import { latestMonth, selectableMonths } from "@/mocks/ledger";
 import { readPreference } from "@/features/theme/preferences";
 import {
   execute,
+  commitDurable,
   financialReducer,
   storageStatus,
   type FinancialCommand,
@@ -18,6 +19,12 @@ import {
   type FinancialRepository,
 } from "@/features/financial/repository";
 import { monthSchema } from "@/features/financial/model";
+import {
+  prepareImport,
+  prepareUndo,
+  type ImportChange,
+} from "@/features/statement-import/import-commands";
+import type { ImportRequest } from "@/features/statement-import/import-review";
 
 const workspace = createSlice({
   name: "workspace",
@@ -80,8 +87,38 @@ export function createAppStore(
   }
   store.subscribe(persist);
   persist();
-  return store;
+  function durable(result: ImportChange | string) {
+    if (typeof result === "string") return result;
+    const state = store.getState();
+    if (state.financial.storageBlocked)
+      return state.financial.storageIssue ?? "Browser storage is blocked.";
+    const issue = repository.save(result.data, state.workspace.month, true);
+    if (issue) {
+      const failure =
+        "The ledger and import history were not changed. " + issue;
+      store.dispatch(storageStatus(failure));
+      return failure;
+    }
+    revision = state.financial.revision + 1;
+    month = state.workspace.month;
+    store.dispatch(commitDurable(result));
+    return undefined;
+  }
+  return Object.assign(store, {
+    commitStatementImport: (request: ImportRequest) =>
+      durable(prepareImport(store.getState().financial.data, request)),
+    undoStatementImport: (batchId: string) =>
+      durable(
+        prepareUndo(
+          store.getState().financial.data,
+          batchId,
+          new Date().toISOString(),
+        ),
+      ),
+  });
 }
+export const useAppStore =
+  useStore.withTypes<ReturnType<typeof createAppStore>>();
 export const useAppDispatch =
   useDispatch.withTypes<ReturnType<typeof createAppStore>["dispatch"]>();
 export const useAppSelector =

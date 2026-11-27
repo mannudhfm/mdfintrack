@@ -31,7 +31,6 @@ import { goals, upcoming } from "@/mocks/ledger";
 import {
   DEMO_SAVINGS_ACCOUNT,
   demoBudgetLimits,
-  demoEvents,
 } from "@/features/financial/seed";
 import {
   transactionLabels,
@@ -43,7 +42,6 @@ import {
   indexById,
   monthRange,
   offsetPeriod,
-  originalExpense,
   percentageChange,
   summarizeAccount,
   summarizeLedger,
@@ -51,6 +49,12 @@ import {
   transactionCategory,
   withinRange,
 } from "@/features/financial/calculations";
+import {
+  allocationFinancials,
+  contributionIncome,
+  eventFinancials,
+  vendorFinancials,
+} from "@/features/financial/event-calculations";
 const TransactionForm = lazy(
   () => import("@/features/transactions/transaction-form"),
 );
@@ -128,15 +132,13 @@ function PanelLink({
 
 export function Dashboard() {
   const month = useAppSelector((state) => state.workspace.month);
-  const {
-    transactions: ledger,
-    categories,
-    accounts,
-  } = useAppSelector((state) => state.financial.data);
+  const data = useAppSelector((state) => state.financial.data);
+  const { transactions: ledger, categories, accounts } = data;
   const [transactionOpen, setTransactionOpen] = useState(false);
   const index = indexById(ledger);
   const categoryIndex = indexById(categories);
   const entries = withinRange(ledger, monthRange(month));
+  const contributions = contributionIncome(entries);
   const summary = summarizeLedger(entries, index);
   const previous = summarizeLedger(
     withinRange(ledger, monthRange(offsetPeriod(month, -1))),
@@ -170,6 +172,20 @@ export function Dashboard() {
     .sort((a, b) => b.percent - a.percent);
   const [showBudgets, setShowBudgets] = useState(false);
   const paymentsMonth = offsetPeriod(month, 1);
+  const vendorPayments = data.vendors
+    .filter(({ due }) => due.startsWith(paymentsMonth + "-"))
+    .map((vendor) => ({
+      vendor,
+      event: data.events.find(({ id }) => id === vendor.eventId),
+      pending: vendorFinancials(vendor, ledger, index).pending,
+    }))
+    .filter(
+      ({ event, pending }) =>
+        event && !event.archived && event.status !== "Cancelled" && pending > 0,
+    );
+  const activeEvents = data.events.filter(
+    ({ status, archived }) => status === "In progress" && !archived,
+  );
   const savingsAccount = accounts.find(
     ({ id, archived }) => id === DEMO_SAVINGS_ACCOUNT && !archived,
   );
@@ -204,6 +220,9 @@ export function Dashboard() {
             Welcome back, <em>MD.</em>
           </h1>
           <p>Here’s where your money stands this month.</p>
+          {contributions > 0 && (
+            <p>{inr(contributions)} of income came from event contributions.</p>
+          )}
           <div className="welcome-actions">
             <Button
               variant="primary"
@@ -219,7 +238,7 @@ export function Dashboard() {
               </Link>
             </Button>
             <Button asChild>
-              <Link to="/events">
+              <Link to="/events?create=1">
                 <CalendarDays size={16} /> Create event
               </Link>
             </Button>
@@ -432,6 +451,28 @@ export function Dashboard() {
                 </li>
               );
             })}
+            {vendorPayments.map(({ vendor, event, pending }) => (
+              <li key={vendor.id}>
+                <span className="list-icon violet">
+                  <PartyPopper size={16} />
+                </span>
+                <div className="list-main">
+                  <Link
+                    to={"/events/" + vendor.eventId}
+                    className="text-button"
+                  >
+                    {vendor.name}
+                  </Link>
+                  <small>
+                    {event?.name} · {dayLabel(vendor.due)}
+                  </small>
+                </div>
+                <div className="list-end">
+                  <strong>{inr(pending)}</strong>
+                  <small>Vendor pending</small>
+                </div>
+              </li>
+            ))}
           </ul>
         </section>
 
@@ -470,7 +511,10 @@ export function Dashboard() {
                         {incoming ? "+" : entry.type === "expense" ? "−" : ""}
                         {inr(entry.amountInPaise)}
                       </strong>
-                      <small>{transactionLabels[entry.type]}</small>
+                      <small>
+                        {entry.source === "statement_import" ? "Imported " : ""}
+                        {transactionLabels[entry.type]}
+                      </small>
                     </div>
                   </li>
                 );
@@ -492,39 +536,62 @@ export function Dashboard() {
           <header className="panel-header">
             <div>
               <h2>Active events</h2>
-              <p>Family and special occasions</p>
+              <p>Lifetime spending and selected month</p>
             </div>
             <PanelLink to="/events" />
           </header>
-          {demoEvents.map(({ id, name, budget }) => {
-            const spent = summarizeLedger(
-              ledger.filter(
-                (entry) =>
-                  originalExpense(entry, index)?.eventId === id &&
-                  entry.date.slice(0, 7) <= month,
-              ),
-              index,
-            ).event;
+          {activeEvents.length === 0 && (
+            <p className="empty-text">No events in progress.</p>
+          )}
+          {activeEvents.map(({ id, name, budget }) => {
+            const finance = eventFinancials(data, id);
+            const monthly = eventFinancials(data, id, monthRange(month));
+            const spent = finance.netSpent;
+            const allocations = data.allocations.filter(
+              (item) => item.eventId === id && !item.archived,
+            );
+            const allocated = allocations.reduce(
+              (sum, item) => sum + item.amount,
+              0,
+            );
+            const allocatedActual = [
+              ...allocationFinancials(
+                allocations,
+                finance.rows,
+                index,
+              ).values(),
+            ].reduce((sum, item) => sum + item.amount, 0);
             return (
-              <div className="goal" key={name}>
+              <div className="goal" key={id}>
                 <div className="goal-title">
                   <span className="list-icon violet">
                     <PartyPopper size={16} />
                   </span>
-                  <strong>{name}</strong>
+                  <Link to={"/events/" + id} className="text-button">
+                    {name}
+                  </Link>
                 </div>
                 <p>
-                  {inr(spent)} spent of {inr(budget)}
+                  {inr(spent)} lifetime net spending
+                  {budget === null ? "" : " of " + inr(budget)}
                 </p>
-                <Progress
-                  label={name + " budget used"}
-                  value={Math.round((spent / budget) * 100)}
-                  tone={spent > budget ? "rose" : "violet"}
-                />
-                <small className={spent > budget ? "negative" : ""}>
-                  {inr(Math.abs(budget - spent))}{" "}
-                  {spent > budget ? "over budget" : "remaining"}
+                {budget !== null && budget > 0 && (
+                  <Progress
+                    label={name + " budget used"}
+                    value={Math.round((spent / budget) * 100)}
+                    tone={spent > budget ? "rose" : "violet"}
+                  />
+                )}
+                <small>
+                  {monthLabel(month)} · {inr(monthly.netSpent)} net spending
+                  {budget === null ? " · No budget set" : ""}
                 </small>
+                {allocated > 0 && (
+                  <small>
+                    {inr(allocatedActual)} spent across {inr(allocated)} in
+                    category allocations
+                  </small>
+                )}
               </div>
             );
           })}

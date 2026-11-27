@@ -1,0 +1,157 @@
+.phase3-tabs {
+  width: fit-content;
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+.phase3-tabs button {
+  min-height: 39px;
+  padding: 6px 13px;
+  font-size: 0.87rem;
+}
+.phase3-tabs button[aria-selected="true"],
+.phase3-tabs button[aria-current="step"] {
+  color: var(--violet);
+  background: var(--hover);
+}
+.finance-page[hidden],
+.finance-form[hidden] {
+  display: none;
+}
+.event-breadcrumb {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--violet);
+  font-size: 0.86rem;
+  font-weight: 650;
+  min-height: 35px;
+}
+.event-section {
+  display: grid;
+  gap: 10px;
+}
+.event-data-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 9px 16px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.event-data-row:last-child {
+  border-bottom: 0;
+}
+.event-data-row small {
+  color: var(--muted);
+  display: block;
+  margin-top: 3px;
+  font-size: 0.77rem;
+}
+.event-section > h2 {
+  font-size: 0.95rem;
+  font-weight: 700;
+}
+.finance-form .phase3-check {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 38px;
+}
+.phase3-check input {
+  accent-color: var(--violet);
+}
+.finance-page .phase3-check,
+.finance-dialog .phase3-check,
+.finance-drawer .phase3-check {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  min-height: 37px;
+}
+.demo-mode {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 35px;
+  padding-inline: 10px;
+  color: var(--violet);
+}
+.import-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0;
+  list-style: none;
+}
+.import-steps li {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--muted);
+  font-size: 0.79rem;
+}
+.import-steps li span {
+  color: var(--violet);
+  font-variant-numeric: tabular-nums;
+}
+.import-steps li[aria-current="step"] {
+  background: var(--hover);
+  color: var(--text);
+  border-color: var(--violet);
+  font-weight: 650;
+}
+.import-steps li[data-complete="true"] {
+  color: var(--mint);
+}
+.statement-drop {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  text-align: center;
+  padding: 23px 12px;
+  border: 1px dashed var(--border);
+  border-radius: 12px;
+  background: var(--bg);
+}
+.statement-drop svg {
+  color: var(--violet);
+}
+.statement-drop small {
+  color: var(--muted);
+}
+.statement-drop[data-dragged="true"] {
+  border-color: var(--violet);
+  background: var(--hover);
+}
+.import-review-table {
+  min-width: 970px;
+}
+.import-review-table :is(th, td) {
+  padding-inline: 5px;
+}
+.review-row-actions .button {
+  font-size: 0.75rem;
+  min-height: 32px;
+  padding: 4px 7px;
+}
+.event-section progress {
+  accent-color: var(--primary);
+  width: min(100%, 350px);
+  height: 14px;
+}
+.phase3-break {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 570px) {
+  .phase3-tabs button {
+    min-height: 43px;
+  }
+  .event-data-row .finance-actions {
+    flex: 1 0 100%;
+  }
+}

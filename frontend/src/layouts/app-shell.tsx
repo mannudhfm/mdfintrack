@@ -36,7 +36,7 @@ function Navigation({ onNavigate }: { onNavigate?: () => void }) {
             <NavLink
               key={path}
               to={path}
-              end
+              end={path !== "/events"}
               title={label}
               aria-label={label}
               onClick={onNavigate}
@@ -94,7 +94,11 @@ export function AppShell() {
   const dispatch = useAppDispatch();
   const { pathname } = useLocation();
   const navigate = useNavigate();
-  const route = routes.find(({ path }) => path === pathname);
+  const route = routes.find(
+    ({ path }) =>
+      path === pathname ||
+      (path === "/events" && pathname.startsWith("/events/")),
+  );
   const [drawer, setDrawer] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");

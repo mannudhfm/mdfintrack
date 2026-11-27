@@ -28,6 +28,8 @@ import {
   transactionLabels,
   transactionTypes,
   type Dataset,
+  type EventRecord,
+  type Expense,
   type Transaction,
   type TransactionFilters,
 } from "@/features/financial/model";
@@ -39,6 +41,11 @@ import {
   type FilterKey,
 } from "./filters";
 import { TransactionDetails } from "./transaction-details";
+import {
+  originalExpense,
+  remainingRefund,
+} from "@/features/financial/calculations";
+import { acceptsNewEventEntries } from "@/features/financial/event-calculations";
 import type { TransactionFormRequest } from "./transaction-form";
 
 const TransactionForm = lazy(() => import("./transaction-form"));
@@ -266,6 +273,12 @@ export function TransactionsPage() {
     <TransactionWorkspace
       key={params.toString()}
       initial={readTransactionFilters(params)}
+      linked={{
+        event: params.get("event"),
+        batch: params.get("batch"),
+        vendor: params.get("vendor"),
+        contribution: params.get("contribution"),
+      }}
       startForm={request}
       removeStart={() => {
         if (add) {
@@ -278,14 +291,34 @@ export function TransactionsPage() {
   );
 }
 
+export function EventTransactions({ event }: { event: EventRecord }) {
+  return (
+    <TransactionWorkspace
+      initial={emptyFilters}
+      startForm={null}
+      removeStart={() => {}}
+      event={event}
+    />
+  );
+}
+
 function TransactionWorkspace({
   initial,
   startForm,
   removeStart,
+  event,
+  linked,
 }: {
   initial: TransactionFilters;
   startForm: TransactionFormRequest | null;
   removeStart: () => void;
+  event?: EventRecord;
+  linked?: {
+    event: string | null;
+    batch: string | null;
+    vendor: string | null;
+    contribution: string | null;
+  };
 }) {
   const data = useAppSelector((state) => state.financial.data);
   const run = useFinancialCommand();
@@ -304,10 +337,31 @@ function TransactionWorkspace({
   const [deleting, setDeleting] = useState<string[]>([]);
   const [assigning, setAssigning] = useState(false);
   const [assignment, setAssignment] = useState("");
+  const [eventAssignment, setEventAssignment] = useState(false);
+  const [assignExpenseId, setAssignExpenseId] = useState("");
+  const [detachExpense, setDetachExpense] = useState<Expense>();
   const index = indexById(data.transactions),
     categories = indexById(data.categories),
     accounts = indexById(data.accounts);
-  const { rows, issue } = filterTransactions(data.transactions, index, filters);
+  const scoped = data.transactions.filter((row) => {
+    const expense = originalExpense(row, index);
+    if (event && expense?.eventId !== event.id) return false;
+    if (
+      linked?.event &&
+      (expense?.eventId ??
+        (row.type === "income" ? row.eventId : undefined)) !== linked.event
+    )
+      return false;
+    if (linked?.batch && row.statement?.batchId !== linked.batch) return false;
+    if (linked?.vendor && expense?.vendorId !== linked.vendor) return false;
+    if (
+      linked?.contribution &&
+      (row.type !== "income" || row.contributionId !== linked.contribution)
+    )
+      return false;
+    return true;
+  });
+  const { rows, issue } = filterTransactions(scoped, index, filters);
   const summary = summarizeLedger(rows, index);
   const getCategory = (row: Transaction) =>
     categories.get(transactionCategory(row, index)?.categoryId ?? "");
@@ -437,19 +491,57 @@ function TransactionWorkspace({
 
   return (
     <div className="finance-page">
-      <PageHeader
-        title="All Transactions"
-        description="Find, review, and manage the income, expenses, and account movements in your ledger."
-      >
-        <Button variant="primary" onClick={() => setForm({ mode: "new" })}>
-          <Plus size={17} /> Add transaction
-        </Button>
-        <Button asChild>
-          <Link to="/import">
-            <FileUp size={16} /> Import statement
+      {event ? (
+        <div className="panel finance-actions">
+          {acceptsNewEventEntries(event) && (
+            <>
+              <Button
+                variant="primary"
+                onClick={() => setForm({ mode: "new", eventId: event.id })}
+              >
+                <Plus size={17} /> Add expense
+              </Button>
+              <Button
+                onClick={() => {
+                  setAssignExpenseId("");
+                  setEventAssignment(true);
+                }}
+              >
+                Assign existing expense
+              </Button>
+            </>
+          )}
+          <Button
+            onClick={() =>
+              setForm({ mode: "new", type: "refund", eventId: event.id })
+            }
+          >
+            Record refund
+          </Button>
+        </div>
+      ) : (
+        <PageHeader
+          title="All Transactions"
+          description="Find, review, and manage the income, expenses, and account movements in your ledger."
+        >
+          <Button variant="primary" onClick={() => setForm({ mode: "new" })}>
+            <Plus size={17} /> Add transaction
+          </Button>
+          <Button asChild>
+            <Link to="/import">
+              <FileUp size={16} /> Import statement
+            </Link>
+          </Button>
+        </PageHeader>
+      )}
+      {linked && Object.values(linked).some(Boolean) && (
+        <p className="empty-text">
+          Showing linked transactions.{" "}
+          <Link to="/transactions" className="text-button">
+            View all transactions
           </Link>
-        </Button>
-      </PageHeader>
+        </p>
+      )}
       <p className="empty-text" aria-live="polite">
         Summary for {scope}
         {active.some((key) => !["month", "from", "to"].includes(key))
@@ -816,6 +908,30 @@ function TransactionWorkspace({
           onClose={() => setDetails(undefined)}
           onEdit={() => action("edit", opened)}
           onDelete={() => action("delete", opened)}
+          onRefund={
+            opened.type === "expense" &&
+            remainingRefund(opened, data.transactions) > 0
+              ? () => {
+                  setDetails(undefined);
+                  setForm({
+                    mode: "new",
+                    type: "refund",
+                    originalTransactionId: opened.id,
+                    merchant: opened.merchant,
+                    accountId: opened.accountId,
+                    eventId: opened.eventId,
+                  });
+                }
+              : undefined
+          }
+          onDetach={
+            event && opened.type === "expense"
+              ? () => {
+                  setDetails(undefined);
+                  setDetachExpense(opened);
+                }
+              : undefined
+          }
         />
       )}
       {form && (
@@ -929,6 +1045,74 @@ function TransactionWorkspace({
             </div>
           </form>
         </FinanceDialog>
+      )}
+      {event && eventAssignment && (
+        <FinanceDialog
+          title="Assign existing expense"
+          description="Move a regular ledger expense and its refunds into this event."
+          onClose={() => setEventAssignment(false)}
+        >
+          <form
+            className="finance-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (
+                !run({
+                  kind: "assign-event",
+                  transactionId: assignExpenseId,
+                  eventId: event.id,
+                  updatedAt: new Date().toISOString(),
+                })
+              )
+                setEventAssignment(false);
+            }}
+          >
+            <label>
+              Existing expense
+              <select
+                required
+                value={assignExpenseId}
+                onChange={(e) => setAssignExpenseId(e.target.value)}
+              >
+                <option value="">Choose an expense</option>
+                {data.transactions
+                  .filter((row) => row.type === "expense" && !row.eventId)
+                  .slice()
+                  .sort((a, b) => b.date.localeCompare(a.date))
+                  .map((row) => (
+                    <option key={row.id} value={row.id}>
+                      {dayLabel(row.date)} · {row.merchant} ·{" "}
+                      {inr(row.amountInPaise)}
+                    </option>
+                  ))}
+              </select>
+            </label>
+            <div className="dialog-actions">
+              <Button type="submit" variant="primary">
+                Assign to event
+              </Button>
+            </div>
+          </form>
+        </FinanceDialog>
+      )}
+      {detachExpense && (
+        <ConfirmAction
+          title="Remove event association?"
+          description="The expense and linked refunds will return to regular spending. Any vendor or allocation link will be removed. Account balances stay the same."
+          label="Remove association"
+          onClose={() => setDetachExpense(undefined)}
+          onConfirm={() => {
+            if (
+              !run({
+                kind: "assign-event",
+                transactionId: detachExpense.id,
+                detachLinks: true,
+                updatedAt: new Date().toISOString(),
+              })
+            )
+              setDetachExpense(undefined);
+          }}
+        />
       )}
     </div>
   );

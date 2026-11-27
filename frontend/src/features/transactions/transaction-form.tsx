@@ -14,7 +14,7 @@ import {
 import {
   classifications,
   dateSchema,
-  eventNames,
+  CONTRIBUTION_CATEGORY,
   paymentMethods,
   rupeesToPaise,
   transactionLabels,
@@ -24,6 +24,7 @@ import {
   type TransactionType,
 } from "@/features/financial/model";
 import { dayLabel, inr } from "@/utils/format";
+import { acceptsNewEventEntries } from "@/features/financial/event-calculations";
 
 export type TransactionFormRequest = {
   mode: "new" | "edit" | "duplicate";
@@ -31,6 +32,13 @@ export type TransactionFormRequest = {
   type?: TransactionType;
   accountId?: string;
   date?: string;
+  eventId?: string;
+  vendorId?: string;
+  contributionId?: string;
+  originalTransactionId?: string;
+  categoryId?: string;
+  merchant?: string;
+  amountInPaise?: number;
 };
 const formSchema = z
   .object({
@@ -44,6 +52,7 @@ const formSchema = z
     subcategoryId: z.string(),
     expenseClassification: z.enum(classifications),
     eventId: z.string(),
+    allocationId: z.string(),
     originalTransactionId: z.string(),
     description: z.string().trim().max(500),
     notes: z.string().trim().max(500),
@@ -111,6 +120,16 @@ export default function TransactionForm({
   const run = useFinancialCommand();
   const current = request.row;
   const editing = request.mode === "edit";
+  const oldExpense =
+    editing && current?.type === "expense" ? current : undefined;
+  const oldReceipt =
+    editing && current?.type === "income" ? current : undefined;
+  const vendorId = oldExpense?.vendorId ?? request.vendorId;
+  const contributionId = oldReceipt?.contributionId ?? request.contributionId;
+  const linkedEventId =
+    vendorId || contributionId
+      ? (request.eventId ?? (oldExpense ?? oldReceipt)?.eventId)
+      : undefined;
   const type = current?.type ?? request.type ?? "expense";
   const accountId =
     current?.accountId ??
@@ -131,10 +150,13 @@ export default function TransactionForm({
       : "";
   const [defaults] = useState<FormValues>(() => ({
     type,
-    amount: current ? String(current.amountInPaise / 100) : "",
+    amount:
+      current || request.amountInPaise
+        ? String((current?.amountInPaise ?? request.amountInPaise ?? 0) / 100)
+        : "",
     date:
       current?.date ?? (accountDate > selectedDay ? accountDate : selectedDay),
-    merchant: current?.merchant ?? "",
+    merchant: current?.merchant ?? request.merchant ?? "",
     description: current?.description ?? "",
     notes: current?.notes ?? "",
     paymentMethod:
@@ -146,16 +168,26 @@ export default function TransactionForm({
     categoryId:
       current?.type === "expense" || current?.type === "income"
         ? current.categoryId
-        : defaultCategory,
+        : contributionId
+          ? CONTRIBUTION_CATEGORY
+          : (request.categoryId ?? defaultCategory),
     subcategoryId:
       current?.type === "expense" || current?.type === "income"
         ? (current.subcategoryId ?? "")
         : "",
     expenseClassification:
       current?.type === "expense" ? current.expenseClassification : "essential",
-    eventId: current?.type === "expense" ? (current.eventId ?? "") : "",
+    eventId:
+      (current?.type === "expense" || current?.type === "income"
+        ? current.eventId
+        : undefined) ??
+      request.eventId ??
+      "",
+    allocationId: oldExpense?.allocationId ?? "",
     originalTransactionId:
-      current?.type === "refund" ? current.originalTransactionId : "",
+      current?.type === "refund"
+        ? current.originalTransactionId
+        : (request.originalTransactionId ?? ""),
   }));
   const {
     register,
@@ -181,6 +213,9 @@ export default function TransactionForm({
   const options = data.categories.filter(
     (item) =>
       item.type === values.type &&
+      (contributionId
+        ? item.id === CONTRIBUTION_CATEGORY
+        : item.id !== CONTRIBUTION_CATEGORY) &&
       (!item.archived || (editing && item.id === oldCategory?.categoryId)),
   );
   const parent = options.find(({ id }) => id === values.categoryId);
@@ -202,6 +237,7 @@ export default function TransactionForm({
           .filter(
             (row): row is Expense =>
               row.type === "expense" &&
+              (!request.eventId || row.eventId === request.eventId) &&
               (row.id === values.originalTransactionId ||
                 remainingRefund(
                   row,
@@ -267,11 +303,22 @@ export default function TransactionForm({
           ...categorized,
           type: next.type,
           expenseClassification: next.expenseClassification,
-          eventId: next.eventId || undefined,
+          eventId: linkedEventId ?? (next.eventId || undefined),
+          vendorId,
+          allocationId: next.allocationId || undefined,
         };
         break;
       case "income":
-        row = { ...base, ...categorized, type: next.type };
+        row = {
+          ...base,
+          ...categorized,
+          type: next.type,
+          categoryId: contributionId
+            ? CONTRIBUTION_CATEGORY
+            : categorized.categoryId,
+          eventId: contributionId ? linkedEventId : undefined,
+          contributionId,
+        };
         break;
       case "transfer":
         row = {
@@ -326,6 +373,7 @@ export default function TransactionForm({
                 type="button"
                 aria-pressed={values.type === item}
                 key={item}
+                disabled={Boolean(vendorId || contributionId) && item !== type}
                 onClick={() => changeType(item)}
               >
                 {transactionLabels[item]}
@@ -510,15 +558,46 @@ export default function TransactionForm({
                   </select>
                 </Field>
                 <Field name="Expense association">
-                  <select {...register("eventId")}>
+                  <select
+                    {...register("eventId", {
+                      onChange: () =>
+                        setValue("allocationId", "", { shouldDirty: true }),
+                    })}
+                    disabled={Boolean(vendorId)}
+                  >
                     <option value="">Regular expense</option>
-                    {Object.entries(eventNames).map(([id, name]) => (
-                      <option key={id} value={id}>
-                        {name}
-                      </option>
-                    ))}
+                    {data.events
+                      .filter(
+                        (event) =>
+                          acceptsNewEventEntries(event) ||
+                          event.id === oldExpense?.eventId,
+                      )
+                      .map(({ id, name }) => (
+                        <option key={id} value={id}>
+                          {name}
+                        </option>
+                      ))}
                   </select>
                 </Field>
+                {values.eventId && (
+                  <Field name="Event budget allocation">
+                    <select {...register("allocationId")}>
+                      <option value="">Match category automatically</option>
+                      {data.allocations
+                        .filter(
+                          ({ eventId, archived, id }) =>
+                            eventId === values.eventId &&
+                            (!archived || id === oldExpense?.allocationId),
+                        )
+                        .map(({ id, label, archived }) => (
+                          <option value={id} key={id}>
+                            {label}
+                            {archived ? " (removed)" : ""}
+                          </option>
+                        ))}
+                    </select>
+                  </Field>
+                )}
               </>
             )}
           </div>
