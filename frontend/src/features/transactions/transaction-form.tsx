@@ -1,0 +1,560 @@
+import { useRef, useState, type ReactNode } from "react";
+import { useForm, useWatch, type FieldError } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { nanoid } from "@reduxjs/toolkit";
+import { z } from "zod";
+import { useAppSelector, useFinancialCommand } from "@/app/store";
+import { FinanceDialog } from "@/components/common/finance-ui";
+import { Button } from "@/components/ui/button";
+import {
+  dateOnly,
+  monthRange,
+  remainingRefund,
+} from "@/features/financial/calculations";
+import {
+  classifications,
+  dateSchema,
+  eventNames,
+  paymentMethods,
+  rupeesToPaise,
+  transactionLabels,
+  transactionTypes,
+  type Expense,
+  type Transaction,
+  type TransactionType,
+} from "@/features/financial/model";
+import { dayLabel, inr } from "@/utils/format";
+
+export type TransactionFormRequest = {
+  mode: "new" | "edit" | "duplicate";
+  row?: Transaction;
+  type?: TransactionType;
+  accountId?: string;
+  date?: string;
+};
+const formSchema = z
+  .object({
+    type: z.enum(transactionTypes),
+    amount: z.string(),
+    date: dateSchema,
+    merchant: z.string().trim().max(80),
+    accountId: z.string().min(1, "Choose an account."),
+    destinationAccountId: z.string(),
+    categoryId: z.string(),
+    subcategoryId: z.string(),
+    expenseClassification: z.enum(classifications),
+    eventId: z.string(),
+    originalTransactionId: z.string(),
+    description: z.string().trim().max(500),
+    notes: z.string().trim().max(500),
+    paymentMethod: z.enum(paymentMethods),
+  })
+  .superRefine((values, ctx) => {
+    const fail = (path: keyof typeof values, message: string) =>
+      ctx.addIssue({ code: "custom", path: [path], message });
+    if ((rupeesToPaise(values.amount) ?? 0) <= 0)
+      fail(
+        "amount",
+        "Enter a positive INR amount with up to two decimal places.",
+      );
+    if (values.type !== "transfer" && !values.merchant)
+      fail("merchant", "Enter a merchant or source.");
+    if (
+      (values.type === "expense" || values.type === "income") &&
+      !values.categoryId
+    )
+      fail("categoryId", "Choose a category.");
+    if (
+      values.type === "transfer" &&
+      (!values.destinationAccountId ||
+        values.destinationAccountId === values.accountId)
+    )
+      fail("destinationAccountId", "Choose a different destination account.");
+    if (values.type === "refund" && !values.originalTransactionId)
+      fail("originalTransactionId", "Choose the original expense.");
+  });
+type FormValues = z.input<typeof formSchema>;
+
+function Field({
+  name,
+  error,
+  children,
+}: {
+  name: string;
+  error?: FieldError;
+  children: ReactNode;
+}) {
+  return (
+    <label>
+      <span>{name}</span>
+      {children}
+      {error && (
+        <small role="alert" className="negative">
+          {error.message}
+        </small>
+      )}
+    </label>
+  );
+}
+
+export default function TransactionForm({
+  request,
+  onClose,
+  onSaved,
+}: {
+  request: TransactionFormRequest;
+  onClose: () => void;
+  onSaved?: () => void;
+}) {
+  const data = useAppSelector((state) => state.financial.data);
+  const month = useAppSelector((state) => state.workspace.month);
+  const run = useFinancialCommand();
+  const current = request.row;
+  const editing = request.mode === "edit";
+  const type = current?.type ?? request.type ?? "expense";
+  const accountId =
+    current?.accountId ??
+    request.accountId ??
+    data.accounts.find(({ archived }) => !archived)?.id ??
+    "";
+  const today = dateOnly(new Date());
+  const selectedDay =
+    request.date ?? (today.startsWith(month) ? today : monthRange(month).to);
+  const accountDate =
+    data.accounts.find(({ id }) => id === accountId)?.openingDate ??
+    selectedDay;
+  const defaultCategory =
+    type === "expense"
+      ? (data.categories.find(
+          ({ id, archived }) => id === "category-food-groceries" && !archived,
+        )?.id ?? "")
+      : "";
+  const [defaults] = useState<FormValues>(() => ({
+    type,
+    amount: current ? String(current.amountInPaise / 100) : "",
+    date:
+      current?.date ?? (accountDate > selectedDay ? accountDate : selectedDay),
+    merchant: current?.merchant ?? "",
+    description: current?.description ?? "",
+    notes: current?.notes ?? "",
+    paymentMethod:
+      current?.paymentMethod ??
+      (type === "transfer" || type === "income" ? "Bank transfer" : "UPI"),
+    accountId,
+    destinationAccountId:
+      current?.type === "transfer" ? current.destinationAccountId : "",
+    categoryId:
+      current?.type === "expense" || current?.type === "income"
+        ? current.categoryId
+        : defaultCategory,
+    subcategoryId:
+      current?.type === "expense" || current?.type === "income"
+        ? (current.subcategoryId ?? "")
+        : "",
+    expenseClassification:
+      current?.type === "expense" ? current.expenseClassification : "essential",
+    eventId: current?.type === "expense" ? (current.eventId ?? "") : "",
+    originalTransactionId:
+      current?.type === "refund" ? current.originalTransactionId : "",
+  }));
+  const {
+    register,
+    handleSubmit,
+    control,
+    setValue,
+    reset,
+    clearErrors,
+    getValues,
+    formState: { errors, isDirty },
+  } = useForm<FormValues>({
+    defaultValues: defaults,
+    resolver: zodResolver(formSchema),
+  });
+  const values = useWatch({ control });
+  const [discard, setDiscard] = useState(false);
+  const [issue, setIssue] = useState("");
+  const submitted = useRef(false);
+  const oldCategory =
+    current?.type === "expense" || current?.type === "income"
+      ? current
+      : undefined;
+  const options = data.categories.filter(
+    (item) =>
+      item.type === values.type &&
+      (!item.archived || (editing && item.id === oldCategory?.categoryId)),
+  );
+  const parent = options.find(({ id }) => id === values.categoryId);
+  const subs = parent?.subcategories.filter(
+    (item) =>
+      !item.archived || (editing && item.id === oldCategory?.subcategoryId),
+  );
+  const accounts = data.accounts.filter(
+    (item) =>
+      !item.archived ||
+      (editing &&
+        (item.id === current?.accountId ||
+          (current?.type === "transfer" &&
+            item.id === current.destinationAccountId))),
+  );
+  const refunds =
+    values.type === "refund"
+      ? data.transactions
+          .filter(
+            (row): row is Expense =>
+              row.type === "expense" &&
+              (row.id === values.originalTransactionId ||
+                remainingRefund(
+                  row,
+                  data.transactions,
+                  editing ? current?.id : undefined,
+                ) > 0),
+          )
+          .sort((a, b) => b.date.localeCompare(a.date))
+      : [];
+  const original = refunds.find(
+    ({ id }) => id === values.originalTransactionId,
+  );
+  const title = editing
+    ? "Edit transaction"
+    : request.mode === "duplicate"
+      ? "Duplicate transaction"
+      : "Add transaction";
+  const changeType = (next: TransactionType) => {
+    setValue("type", next, { shouldDirty: true });
+    setValue("categoryId", next === defaults.type ? defaults.categoryId : "", {
+      shouldDirty: true,
+    });
+    setValue(
+      "subcategoryId",
+      next === defaults.type ? defaults.subcategoryId : "",
+      { shouldDirty: true },
+    );
+    setIssue("");
+    clearErrors();
+  };
+  function close() {
+    if (isDirty) setDiscard(true);
+    else onClose();
+  }
+
+  function save(next: FormValues) {
+    if (submitted.current) return;
+    const now = new Date().toISOString();
+    const amount = rupeesToPaise(next.amount);
+    if (amount === null) return;
+    const base = {
+      id: editing && current ? current.id : nanoid(),
+      amountInPaise: amount,
+      accountId: next.accountId,
+      date: next.date,
+      merchant: next.merchant || "Account transfer",
+      description: next.description,
+      notes: next.notes,
+      paymentMethod: next.paymentMethod,
+      createdAt: editing && current ? current.createdAt : now,
+      updatedAt: now,
+      source: editing && current ? current.source : ("manual" as const),
+    };
+    const categorized = {
+      categoryId: next.categoryId,
+      subcategoryId: next.subcategoryId || undefined,
+    };
+    let row: Transaction;
+    switch (next.type) {
+      case "expense":
+        row = {
+          ...base,
+          ...categorized,
+          type: next.type,
+          expenseClassification: next.expenseClassification,
+          eventId: next.eventId || undefined,
+        };
+        break;
+      case "income":
+        row = { ...base, ...categorized, type: next.type };
+        break;
+      case "transfer":
+        row = {
+          ...base,
+          type: next.type,
+          destinationAccountId: next.destinationAccountId,
+        };
+        break;
+      case "refund":
+        row = {
+          ...base,
+          type: next.type,
+          originalTransactionId: next.originalTransactionId,
+        };
+        break;
+    }
+    submitted.current = true;
+    const error = run({ kind: "save-transaction", row });
+    if (error) {
+      setIssue(error);
+      submitted.current = false;
+    } else {
+      onSaved?.();
+      onClose();
+    }
+  }
+  return (
+    <FinanceDialog
+      title={title}
+      description="Record a demo ledger entry in Indian rupees."
+      onClose={close}
+    >
+      {discard ? (
+        <div className="finance-form">
+          <p role="alert">Discard your unsaved transaction changes?</p>
+          <div className="dialog-actions">
+            <Button onClick={() => setDiscard(false)}>Keep editing</Button>
+            <Button variant="primary" onClick={onClose}>
+              Discard changes
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <form className="finance-form" onSubmit={handleSubmit(save)} noValidate>
+          <div
+            className="segments transaction-type-options"
+            role="group"
+            aria-label="Transaction type"
+          >
+            {transactionTypes.map((item) => (
+              <button
+                type="button"
+                aria-pressed={values.type === item}
+                key={item}
+                onClick={() => changeType(item)}
+              >
+                {transactionLabels[item]}
+              </button>
+            ))}
+          </div>
+          <div className="finance-fields">
+            <Field name="Amount in rupees" error={errors.amount}>
+              <input
+                inputMode="decimal"
+                placeholder="0.00"
+                aria-invalid={Boolean(errors.amount)}
+                {...register("amount")}
+              />
+            </Field>
+            <Field name="Transaction date" error={errors.date}>
+              <input
+                type="date"
+                aria-invalid={Boolean(errors.date)}
+                {...register("date")}
+              />
+            </Field>
+            {values.type === "refund" && (
+              <Field
+                name="Original expense"
+                error={errors.originalTransactionId}
+              >
+                <select
+                  aria-invalid={Boolean(errors.originalTransactionId)}
+                  {...register("originalTransactionId", {
+                    onChange: (event) => {
+                      const expense = refunds.find(
+                        ({ id }) => id === event.target.value,
+                      );
+                      if (expense && !getValues("merchant"))
+                        setValue("merchant", expense.merchant, {
+                          shouldDirty: true,
+                        });
+                    },
+                  })}
+                >
+                  <option value="">Choose an expense</option>
+                  {refunds.map((row) => (
+                    <option key={row.id} value={row.id}>
+                      {row.merchant} · {dayLabel(row.date)} ·{" "}
+                      {inr(
+                        remainingRefund(
+                          row,
+                          data.transactions,
+                          editing ? current?.id : undefined,
+                        ),
+                      )}{" "}
+                      remaining
+                    </option>
+                  ))}
+                </select>
+              </Field>
+            )}
+            <Field
+              name={
+                values.type === "income"
+                  ? "Income source"
+                  : values.type === "transfer"
+                    ? "Recipient (optional)"
+                    : "Merchant or recipient"
+              }
+              error={errors.merchant}
+            >
+              <input
+                aria-invalid={Boolean(errors.merchant)}
+                {...register("merchant")}
+              />
+            </Field>
+            <Field
+              name={
+                values.type === "transfer"
+                  ? "Source account"
+                  : values.type === "income" || values.type === "refund"
+                    ? "Receiving account"
+                    : "Account"
+              }
+              error={errors.accountId}
+            >
+              <select
+                aria-invalid={Boolean(errors.accountId)}
+                {...register("accountId")}
+              >
+                <option value="">Choose an account</option>
+                {accounts.map(({ id, name, archived }) => (
+                  <option key={id} value={id}>
+                    {name}
+                    {archived ? " (archived)" : ""}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            {values.type === "transfer" && (
+              <Field
+                name="Destination account"
+                error={errors.destinationAccountId}
+              >
+                <select
+                  aria-invalid={Boolean(errors.destinationAccountId)}
+                  {...register("destinationAccountId")}
+                >
+                  <option value="">Choose an account</option>
+                  {accounts
+                    .filter(
+                      ({ id, archived }) =>
+                        id !== values.accountId &&
+                        (!archived ||
+                          (editing &&
+                            current?.type === "transfer" &&
+                            id === current.destinationAccountId)),
+                    )
+                    .map(({ id, name }) => (
+                      <option key={id} value={id}>
+                        {name}
+                      </option>
+                    ))}
+                </select>
+              </Field>
+            )}
+            <Field name="Payment method">
+              <select {...register("paymentMethod")}>
+                {paymentMethods.map((item) => (
+                  <option key={item}>{item}</option>
+                ))}
+              </select>
+            </Field>
+            {(values.type === "expense" || values.type === "income") && (
+              <>
+                <Field
+                  name={
+                    values.type === "expense"
+                      ? "Expense category"
+                      : "Income category"
+                  }
+                  error={errors.categoryId}
+                >
+                  <select
+                    aria-invalid={Boolean(errors.categoryId)}
+                    {...register("categoryId", {
+                      onChange: () =>
+                        setValue("subcategoryId", "", { shouldDirty: true }),
+                    })}
+                  >
+                    <option value="">Choose a category</option>
+                    {options.map(({ id, name, archived }) => (
+                      <option key={id} value={id}>
+                        {name}
+                        {archived ? " (archived)" : ""}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+                <Field name="Subcategory">
+                  <select
+                    disabled={!subs?.length}
+                    {...register("subcategoryId")}
+                  >
+                    <option value="">None</option>
+                    {subs?.map(({ id, name, archived }) => (
+                      <option key={id} value={id}>
+                        {name}
+                        {archived ? " (archived)" : ""}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+              </>
+            )}
+            {values.type === "expense" && (
+              <>
+                <Field name="Classification">
+                  <select {...register("expenseClassification")}>
+                    {classifications.map((item) => (
+                      <option key={item} value={item}>
+                        {item === "essential" ? "Essential" : "Non-essential"}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+                <Field name="Expense association">
+                  <select {...register("eventId")}>
+                    <option value="">Regular expense</option>
+                    {Object.entries(eventNames).map(([id, name]) => (
+                      <option key={id} value={id}>
+                        {name}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+              </>
+            )}
+          </div>
+          {original && (
+            <p className="empty-text">
+              The refund uses the original expense category and posts on the
+              refund date.
+            </p>
+          )}
+          <Field name="Description" error={errors.description}>
+            <input maxLength={500} {...register("description")} />
+          </Field>
+          <Field name="Notes" error={errors.notes}>
+            <textarea rows={2} maxLength={500} {...register("notes")} />
+          </Field>
+          {issue && (
+            <p role="alert" className="negative">
+              {issue}
+            </p>
+          )}
+          <div className="dialog-actions finance-actions">
+            <Button
+              onClick={() => {
+                reset(defaults);
+                setIssue("");
+              }}
+            >
+              Reset
+            </Button>
+            <Button onClick={close}>Cancel</Button>
+            <Button variant="primary" type="submit">
+              {editing ? "Save changes" : "Add transaction"}
+            </Button>
+          </div>
+        </form>
+      )}
+    </FinanceDialog>
+  );
+}

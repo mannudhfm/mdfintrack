@@ -1,0 +1,14 @@
+# MD FinTrack contributor guide
+
+The repository contains the React and strict TypeScript frontend under `frontend/` and project documentation under `docs/`. Keep routing and the Redux store in `src/app`, the shared shell in `src/layouts`, reusable shadcn/ui primitives in `src/components/ui`, and dashboard behavior in `src/features/dashboard`.
+
+Use npm, Vite, Tailwind CSS, React Router, Redux Toolkit, Recharts, Lucide, React Hook Form, Zod, and date-fns. Use Vitest and React Testing Library for behavior and finance checks. On Windows PowerShell, use `npm.cmd` when script execution policy blocks the npm shim.
+
+- Keep finance values in integer paise and use the shared INR and date formatters.
+- Derive totals, budget actuals, comparisons, and account positions from `state.financial.data` using `src/features/financial/calculations.ts`.
+- Keep transient UI state local. Save financial changes as validated commands and persist through `src/features/financial/repository.ts`. Keep record IDs, source, and original transaction references stable.
+- Preserve keyboard focus and semantic labels. Use design tokens for both themes and check layouts down to a 320px viewport.
+- Use fictional demo data. Keep statement documents and environment files out of Git.
+- Obtain explicit approval before starting Phase 3. Leave the local repository without remotes unless the user requests one.
+
+Start with [README](README.md), [product requirements](docs/PRODUCT_REQUIREMENTS.md), [UI design](docs/UI_DESIGN.md), [design system](docs/DESIGN_SYSTEM.md), [implementation plan](docs/IMPLEMENTATION_PLAN.md), and [project status](docs/PROJECT_STATUS.md). Update status when scope, verification, or known issues change.

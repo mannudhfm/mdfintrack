@@ -1,0 +1,209 @@
+import {
+  budgetLimits,
+  categories as legacyCategories,
+  openingLedger,
+} from "@/mocks/ledger";
+import {
+  EVENT_ID,
+  UNCATEGORIZED,
+  eventNames,
+  palette,
+  type Account,
+  type Category,
+  type Dataset,
+} from "./model";
+
+const names = Object.keys(
+  legacyCategories,
+) as (keyof typeof legacyCategories)[];
+const subcategories: Record<string, string[]> = {
+  Housing: ["Rent", "Maintenance", "Household expenses"],
+  "Food & groceries": ["Groceries", "Restaurants", "Food delivery", "Snacks"],
+  Transport: ["Fuel", "Public transport", "Cab", "Parking"],
+  Utilities: ["Electricity", "Internet", "Mobile recharge", "Water", "Gas"],
+  Shopping: ["Clothing", "Electronics", "Accessories"],
+  Health: ["Gym", "Medicines", "Hospital", "Health checkup"],
+  Entertainment: ["Movies", "OTT subscriptions", "Outings"],
+  "Family support": ["Family support", "Gifts", "Parents"],
+  Vehicle: ["Service", "Insurance", "Repairs"],
+  Education: ["Courses", "Books", "Certifications"],
+  Financial: ["Bank charges", "Interest", "Loan-related expenses"],
+  Others: ["Uncategorized expenses"],
+};
+const expenseIcons: Category["icon"][] = [
+  "home",
+  "food",
+  "car",
+  "wallet",
+  "shopping",
+  "heart",
+  "tag",
+  "heart",
+];
+function categoryId(name: string) {
+  return "category-" + name.toLowerCase().replace(/[^a-z]+/g, "-");
+}
+export const demoBudgetLimits = Object.fromEntries(
+  Object.entries(budgetLimits).map(([name, value]) => [
+    categoryId(name),
+    value,
+  ]),
+);
+export const demoEvents = [
+  { id: EVENT_ID, name: eventNames[EVENT_ID], budget: 3200000 },
+];
+
+const categories: Category[] = [
+  ...names,
+  "Vehicle",
+  "Education",
+  "Financial",
+].map((name, index) => ({
+  id: categoryId(name),
+  name,
+  type: "expense",
+  description: "",
+  archived: false,
+  color:
+    legacyCategories[name as keyof typeof legacyCategories] ??
+    palette[index % palette.length],
+  icon: expenseIcons[index] ?? "tag",
+  subcategories: (subcategories[name] ?? []).map((item, index) => ({
+    id: categoryId(name) + "-" + index,
+    name: item,
+    archived: false,
+  })),
+}));
+categories.push(
+  ...[
+    "Salary",
+    "Bonus",
+    "Freelance",
+    "Business income",
+    "Interest",
+    "Rental income",
+    "Gifts received",
+    "Other income",
+  ].map((name): Category => ({
+    id: "income-" + name.toLowerCase().replaceAll(" ", "-"),
+    name,
+    type: "income",
+    archived: false,
+    description: "",
+    color: palette[1],
+    icon: "wallet",
+    subcategories: [],
+  })),
+);
+
+export const DEMO_SAVINGS_ACCOUNT = "savings";
+const accountKeys = ["salary", DEMO_SAVINGS_ACCOUNT, "cash", "credit"];
+const accounts: Account[] = [
+  "Salary account",
+  "Savings account",
+  "Cash",
+  "Credit card",
+].map((name, index) => ({
+  id: accountKeys[index],
+  name,
+  type: (["bank", "savings", "cash", "credit"] as const)[index],
+  institution: index === 2 ? "" : "Demo Bank",
+  openingBalance: [5_000_000, 9_000_000, 3_000_000, 1_285_000][index],
+  openingDate: "2026-01-01",
+  lastFour: index === 3 ? "0426" : "",
+  notes: "",
+  color: palette[index],
+  icon: (["bank", "savings", "cash", "card"] as const)[index],
+  archived: false,
+  ...(index === 3
+    ? { creditLimit: 15_000_000, billingDay: 5, dueDay: 22 }
+    : {}),
+}));
+
+export function createDemoDataset(): Dataset {
+  return {
+    accounts: structuredClone(accounts),
+    categories: structuredClone(categories),
+    transactions: openingLedger.map(
+      (entry): Dataset["transactions"][number] => {
+        const type = entry.type;
+        const credit =
+          entry.category === "Shopping" || entry.category === "Entertainment";
+        const accountId = credit
+          ? "credit"
+          : entry.name === "Local produce"
+            ? "cash"
+            : "salary";
+        const base = {
+          id: entry.id,
+          amountInPaise: entry.amount,
+          date: entry.date,
+          accountId,
+          merchant: entry.name,
+          description: "",
+          notes: "",
+          paymentMethod: credit
+            ? "Credit card"
+            : accountId === "cash"
+              ? "Cash"
+              : "UPI",
+          source: "demo",
+          createdAt: entry.date + "T12:00:00.000Z",
+          updatedAt: entry.date + "T12:00:00.000Z",
+        } as const;
+        if (type === "transfer" || type === "repayment")
+          return {
+            ...base,
+            type: "transfer",
+            destinationAccountId:
+              type === "transfer" ? DEMO_SAVINGS_ACCOUNT : "credit",
+            paymentMethod: "Bank transfer",
+          };
+        if (type === "income")
+          return {
+            ...base,
+            type,
+            categoryId: entry.id.endsWith("-salary")
+              ? "income-salary"
+              : "income-freelance",
+            paymentMethod: "Bank transfer",
+          };
+        if (type === "refund")
+          return {
+            ...base,
+            type,
+            originalTransactionId: entry.date.slice(0, 7) + "-returned",
+          };
+        const category = entry.category
+          ? categoryId(entry.category)
+          : UNCATEGORIZED;
+        const parent = categories.find((item) => item.id === category);
+        const subIndex =
+          entry.category === "Food & groceries"
+            ? entry.name === "Swiggy" || entry.name === "Zomato"
+              ? 2
+              : 0
+            : 0;
+        return {
+          ...base,
+          type,
+          categoryId: category,
+          subcategoryId: parent?.subcategories[subIndex]?.id,
+          expenseClassification:
+            [
+              "Housing",
+              "Food & groceries",
+              "Transport",
+              "Utilities",
+              "Health",
+              "Family support",
+            ].includes(entry.category ?? "") &&
+            !["Swiggy", "Zomato"].includes(entry.name)
+              ? "essential"
+              : "non-essential",
+          eventId: entry.event ? EVENT_ID : undefined,
+        };
+      },
+    ),
+  };
+}
