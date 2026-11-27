@@ -1,10 +1,16 @@
-import { migrateV1, restoreDataset } from "./integrity";
+import { migrateV1, migrateV2, restoreDataset } from "./integrity";
 import { createDemoDataset } from "./seed";
 import { monthSchema, type Dataset } from "./model";
 
 export const STORAGE_KEY = "mdft-finance";
-const VERSION = 2;
+export const STORAGE_VERSION = 3;
 type FinanceStorage = Pick<Storage, "getItem" | "setItem">;
+export function migrateSavedDataset(version: unknown, data: unknown) {
+  if (version === 1) return migrateV1(data);
+  if (version === 2) return migrateV2(data);
+  if (version === STORAGE_VERSION) return restoreDataset(data);
+  return null;
+}
 export type RestoreResult = {
   data: Dataset;
   month?: string;
@@ -28,13 +34,12 @@ export function financialRepository(
           typeof envelope === "object" &&
           envelope !== null &&
           "version" in envelope &&
-          (envelope.version === VERSION || envelope.version === 1) &&
+          (envelope.version === STORAGE_VERSION ||
+            envelope.version === 2 ||
+            envelope.version === 1) &&
           "data" in envelope
         ) {
-          const data =
-            envelope.version === 1
-              ? migrateV1(envelope.data)
-              : restoreDataset(envelope.data);
+          const data = migrateSavedDataset(envelope.version, envelope.data);
           const selected = monthSchema.safeParse(
             "month" in envelope ? envelope.month : undefined,
           );
@@ -42,7 +47,7 @@ export function financialRepository(
             return {
               data,
               month: selected.success ? selected.data : undefined,
-              initialized: envelope.version === VERSION,
+              initialized: envelope.version === STORAGE_VERSION,
             };
         }
       } catch {
@@ -71,13 +76,13 @@ export function financialRepository(
             ? "Another tab changed browser data. Refresh to load the saved ledger."
             : "Another tab changed browser data. This tab’s changes are in memory only. Refresh to load the saved ledger.";
         }
-        const value = JSON.stringify({ version: VERSION, data, month });
+        const value = JSON.stringify({ version: STORAGE_VERSION, data, month });
         adapter.setItem(STORAGE_KEY, value);
         expected = value;
         return undefined;
       } catch {
         return requireDurable
-          ? "Browser storage could not save this import operation."
+          ? "Browser storage could not save this financial operation."
           : "Browser storage could not save these changes. They are available for this session only.";
       }
     },

@@ -12,6 +12,7 @@ import {
   type Dataset,
 } from "./model";
 import { phaseThreeCollections, withContributionCategory } from "./event-seed";
+import { demoLoanAccount, planningSeed } from "./planning-seed";
 
 const names = Object.keys(
   legacyCategories,
@@ -122,9 +123,10 @@ export function createDemoDataset(): Dataset {
     structuredClone(categories),
   );
   return {
-    accounts: structuredClone(accounts),
+    accounts: structuredClone([...accounts, demoLoanAccount]),
     categories: activeCategories,
     ...phaseThreeCollections(activeCategories, true),
+    planning: planningSeed(activeCategories, true),
     transactions: openingLedger.map(
       (entry): Dataset["transactions"][number] => {
         const type = entry.type;

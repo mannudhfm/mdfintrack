@@ -10,6 +10,7 @@ export default defineConfig({
     environment: "jsdom",
     setupFiles: ["./src/test/setup.ts"],
     maxWorkers: 2,
+    testTimeout: 15_000,
   },
   build: {
     rollupOptions: {

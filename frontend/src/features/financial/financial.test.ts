@@ -280,7 +280,7 @@ describe("shared finance", () => {
     const recovered = createAppStore(repository);
     expect(recovered.getState().financial.storageBlocked).toBe(true);
     expect(map.get(STORAGE_KEY)).toBe(invalid);
-    recovered.dispatch(execute({ kind: "reset" }));
+    expect(recovered.resetDemoData()).toBeUndefined();
     expect(
       createAppStore(repository).getState().financial.data.transactions,
     ).toHaveLength(ids.length);

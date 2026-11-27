@@ -47,6 +47,7 @@ import {
 } from "@/features/financial/calculations";
 import { acceptsNewEventEntries } from "@/features/financial/event-calculations";
 import type { TransactionFormRequest } from "./transaction-form";
+import { downloadLocal, transactionCSV } from "@/features/planning/report-data";
 
 const TransactionForm = lazy(() => import("./transaction-form"));
 type Sort =
@@ -330,7 +331,7 @@ function TransactionWorkspace({
     reverse: true,
   });
   const [page, setPage] = useState(1);
-  const [size, setSize] = useState(10);
+  const [size, setSize] = useState<number>(data.planning.preferences.pageSize);
   const [selected, setSelected] = useState<string[]>([]);
   const [form, setForm] = useState(startForm);
   const [details, setDetails] = useState<string>();
@@ -524,6 +525,18 @@ function TransactionWorkspace({
           title="All Transactions"
           description="Find, review, and manage the income, expenses, and account movements in your ledger."
         >
+          <Button
+            onClick={() =>
+              downloadLocal(
+                "md-fintrack-transactions.csv",
+                transactionCSV(rows),
+                "text/csv;charset=utf-8",
+              )
+            }
+            disabled={!rows.length}
+          >
+            Export CSV
+          </Button>
           <Button variant="primary" onClick={() => setForm({ mode: "new" })}>
             <Plus size={17} /> Add transaction
           </Button>

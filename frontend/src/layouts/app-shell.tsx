@@ -1,4 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import * as Dropdown from "@radix-ui/react-dropdown-menu";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import {
@@ -23,8 +29,10 @@ import {
 } from "@/app/store";
 import { Dialog } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
-import { writePreference } from "@/features/theme/preferences";
+import { resolveTheme, writePreference } from "@/features/theme/preferences";
 import { dismissNotice } from "@/features/financial/state";
+import { dateOnly } from "@/features/financial/calculations";
+import { getReminders } from "@/features/planning/reminders";
 
 function Navigation({ onNavigate }: { onNavigate?: () => void }) {
   return (
@@ -36,7 +44,7 @@ function Navigation({ onNavigate }: { onNavigate?: () => void }) {
             <NavLink
               key={path}
               to={path}
-              end={path !== "/events"}
+              end={path !== "/events" && path !== "/loans"}
               title={label}
               aria-label={label}
               onClick={onNavigate}
@@ -66,8 +74,20 @@ function Brand() {
   );
 }
 
+function subscribeSystemTheme(update: () => void) {
+  const media = globalThis.matchMedia?.("(prefers-color-scheme: dark)");
+  media?.addEventListener("change", update);
+  return () => media?.removeEventListener("change", update);
+}
+const systemTheme = () => resolveTheme("system");
+function useTheme() {
+  const choice = useAppSelector((state) => state.workspace.theme);
+  const system = useSyncExternalStore(subscribeSystemTheme, systemTheme);
+  return choice === "system" ? system : choice;
+}
+
 function ThemeButton({ compact = false }: { compact?: boolean }) {
-  const theme = useAppSelector((state) => state.workspace.theme);
+  const theme = useTheme();
   const dispatch = useAppDispatch();
   const label =
     theme === "dark" ? "Switch to light mode" : "Switch to dark mode";
@@ -87,8 +107,16 @@ function ThemeButton({ compact = false }: { compact?: boolean }) {
 }
 
 export function AppShell() {
-  const theme = useAppSelector((state) => state.workspace.theme);
+  const theme = useTheme();
+  const themeChoice = useAppSelector((state) => state.workspace.theme);
   const sidebar = useAppSelector((state) => state.workspace.sidebar);
+  const month = useAppSelector((state) => state.workspace.month);
+  const data = useAppSelector((state) => state.financial.data);
+  const today = dateOnly(new Date());
+  const reminders = useMemo(
+    () => getReminders(data, today, month),
+    [data, today, month],
+  );
   const notice = useAppSelector((state) => state.financial.notice);
   const storageIssue = useAppSelector((state) => state.financial.storageIssue);
   const dispatch = useAppDispatch();
@@ -97,7 +125,8 @@ export function AppShell() {
   const route = routes.find(
     ({ path }) =>
       path === pathname ||
-      (path === "/events" && pathname.startsWith("/events/")),
+      ((path === "/events" || path === "/loans") &&
+        pathname.startsWith(path + "/")),
   );
   const [drawer, setDrawer] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -123,8 +152,10 @@ export function AppShell() {
     document
       .querySelector('meta[name="theme-color"]')
       ?.setAttribute("content", theme === "dark" ? "#101019" : "#f6f6fc");
-    writePreference("theme", theme);
   }, [theme]);
+  useEffect(() => {
+    writePreference("theme", themeChoice);
+  }, [themeChoice]);
   useEffect(() => {
     writePreference("sidebar", sidebar);
   }, [sidebar]);
@@ -220,7 +251,7 @@ export function AppShell() {
                   aria-label="Notifications"
                 >
                   <Bell size={18} />
-                  <span />
+                  {reminders.length > 0 && <span />}
                 </Button>
               </Dropdown.Trigger>
               <Dropdown.Portal>
@@ -230,7 +261,19 @@ export function AppShell() {
                   sideOffset={9}
                 >
                   <Dropdown.Label>Notifications</Dropdown.Label>
-                  <p>House rent is due on the first of next month.</p>
+                  {reminders.length ? (
+                    reminders.slice(0, 8).map(({ id, text, path }) => (
+                      <Dropdown.Item
+                        className="dropdown-item"
+                        key={id}
+                        onSelect={() => navigate(path)}
+                      >
+                        {text}
+                      </Dropdown.Item>
+                    ))
+                  ) : (
+                    <p>No active reminders.</p>
+                  )}
                 </Dropdown.Content>
               </Dropdown.Portal>
             </Dropdown.Root>

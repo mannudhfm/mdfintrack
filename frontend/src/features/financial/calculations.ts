@@ -116,14 +116,14 @@ export function summarizeAccount(
   }
   const opening =
     through && through < account.openingDate ? 0 : account.openingBalance;
-  const position =
-    (account.type === "credit" ? -opening : opening) + inflows - outflows;
+  const liability = account.type === "credit" || account.type === "loan";
+  const position = (liability ? -opening : opening) + inflows - outflows;
   return {
     position,
     inflows,
     outflows,
     count,
-    outstanding: account.type === "credit" ? Math.max(0, -position) : 0,
+    outstanding: liability ? Math.max(0, -position) : 0,
   };
 }
 

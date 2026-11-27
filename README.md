@@ -1,6 +1,6 @@
 # MD FinTrack
 
-MD FinTrack is a personal finance tracker for Indian households. Phase 3 adds event workspaces and simulated statement import to the responsive dashboard, transaction tools, and installable progressive web app.
+MD FinTrack is a personal finance tracker for Indian households. Phase 4 adds budgets, recurring payments, savings goals, loans, reports, and data settings to the responsive dashboard, ledger, event workspaces, and demo statement import.
 
 ## Local development
 
@@ -14,20 +14,20 @@ npm.cmd run dev
 
 Open the Local URL printed by Vite. The development server supports hot updates.
 
-| Command | Purpose |
-| --- | --- |
-| `npm.cmd run lint` | ESLint |
-| `npm.cmd run typecheck` | Strict TypeScript checks |
-| `npm.cmd test` | Vitest and React Testing Library with two workers |
-| `npm.cmd run format:check` | Prettier |
-| `npm.cmd run build` | TypeScript, Vite production bundle, and offline asset manifest |
-| `npm.cmd run preview` | Serve the production build locally |
+| Command                    | Purpose                                                        |
+| -------------------------- | -------------------------------------------------------------- |
+| `npm.cmd run lint`         | ESLint                                                         |
+| `npm.cmd run typecheck`    | Strict TypeScript checks                                       |
+| `npm.cmd test`             | Vitest and React Testing Library with two workers              |
+| `npm.cmd run format:check` | Prettier                                                       |
+| `npm.cmd run build`        | TypeScript, Vite production bundle, and offline asset manifest |
+| `npm.cmd run preview`      | Serve the production build locally                             |
 
 ## Website and mobile installation
 
 The production build can be installed from a compatible browser after it loads over HTTPS or on localhost. On Android, open the browser menu and choose **Install app** or **Add to Home screen** when available. On iPhone, open the site in Safari and choose **Share**, then **Add to Home Screen**. To open it on a separate phone, the browser needs a reachable HTTPS origin. Basic responsive browsing also works without an installation.
 
-The app caches approved production assets for reopening offline. The v2 browser snapshot stores the ledger, accounts, categories, events, merchant rules, import history, and selected month. Valid v1 data upgrades in place after validation. Theme and sidebar preferences also persist. Use fictional data only. Browser storage is local to this origin and profile, and browser or site-data resets can erase it. **Accounts → Reset demo data** replaces the financial dataset after confirmation.
+The app caches production assets for reopening offline. The v3 browser snapshot stores the ledger, events, import history, financial plans and preferences, and selected month. Valid v1 and v2 data migrate after validation. Theme and sidebar preferences also persist. Use fictional data only. Browser storage is local to this origin and profile. **Settings → Backup and restore** exports a complete, unencrypted JSON snapshot. **Settings → Reset demo data** replaces the financial dataset after confirmation.
 
 **Statement Import runs in Demo Mode.** The extractor generates fictional rows from fixtures. File selection checks format and size using metadata alone. The history contains the fixture identity and ledger links. Import and undo report success after the browser saves the full change.
 
@@ -41,7 +41,8 @@ React, TypeScript, Vite, Tailwind CSS, shadcn/ui, Redux Toolkit, React Router, R
 - `frontend/src/features` contains the dashboard, transactions, monthly expenses, categories, accounts, and theme.
 - `frontend/src/features/events` contains event workspaces and their budget, vendor, and contribution workflows.
 - `frontend/src/features/statement-import` contains the replaceable demo extractor, review tools, merchant rules, batch commands, and history.
-- `frontend/src/mocks` contains the fictional opening ledger and planned preview inputs.
+- `frontend/src/features/planning` contains budgets, recurrence, savings, loans, reports, settings, and their command and export helpers.
+- `frontend/src/mocks` contains fictional ledger fixtures.
 - `frontend/public` contains app icons and the web manifest.
 - `docs` contains product, design, implementation, and status notes.
 
@@ -57,3 +58,10 @@ React, TypeScript, Vite, Tailwind CSS, shadcn/ui, Redux Toolkit, React Router, R
 8. **Vendors and contributions** In the event, create a ₹60,000 vendor commitment and record a ₹20,000 advance. Check ₹40,000 pending, then record a linked refund to see the amount change. Promise ₹15,000 as a non-repayable contribution and record ₹10,000 received. Verify the receiving account and net event cost change while gross expenses stay the same.
 9. **Statement Import** Select a demo bank account and November 2026, choose the everyday fixture, and use **Use demo statement**. Review and confirm the three rows. Net expenses should rise by ₹3,249. Repeat the fixture to see confirmed duplicates. Use **Manage rules** or the optional learning checkbox to save an explicit categorization rule.
 10. **Import history and undo** Open the batch details and its ledger entries. Undo an unmodified batch and check the financial figures revert and history reports **Undone**. Edit an imported row in another batch or link a refund to it, then verify undo explains the dependency.
+11. **Budgets** Open November 2026 and check ₹45,000 planned, ₹38,500 spent, and ₹6,500 remaining in a fresh demo. Add a category and a subcategory limit and open their transactions. Choose December, copy November’s budget, and check that spending stays derived from December entries.
+12. **Recurring Expenses** Add a ₹799 internet bill due today. Check the Upcoming and Calendar views and confirm the account balance is unchanged. Record the payment and check that Payment history shows Paid and the ledger has one ₹799 expense. On another occurrence, link a compatible existing expense and confirm the ledger count stays the same. Try rescheduling, skipping, and reopening an occurrence.
+13. **Savings Goals** Create a ₹3,00,000 car goal linked to savings. Reserve ₹10,000 and check that available funds fall while the account balance stays the same. Release the funds, then use **Transfer and reserve** to move ₹10,000 from salary to savings. Check both account balances, funding history, and the calculator.
+14. **Loans & Debts** Open the demo vehicle loan and post a ₹20,000 EMI split into ₹15,000 principal and ₹5,000 interest. Check the account, principal, and spending. Record a ₹50,000 principal-only prepayment and inspect the history. Change the calculator’s prepayment modes and confirm the ledger is unchanged. Reverse the test payments. For a new loan, start at zero tracked principal and explicitly record a disbursement.
+15. **Reports & Insights** Choose Monthly cash flow and a period with the EMI test data. Compare cash outflow, principal, and interest. Try a category, event, and Indian financial year filter. Export the filtered CSV and use the browser print preview. Check tracked net worth against dated account positions.
+16. **Settings, backup, and reset** Change the theme, currency display, date format, default account, and page size. Verify them on the dashboard and transaction form. Export a JSON backup, change a budget, and restore via the count preview. Try a corrupted file and confirm that the saved state stays intact. Use Reset demo data only after keeping any desired backup.
+17. **PWA and layouts** Run the production preview. Test both themes at 375, 768, 1024, 1440, and 1920px. Test keyboard focus in dialogs, scroll report tables within their panels, and reopen cached routes offline after the service worker takes control.

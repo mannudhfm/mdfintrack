@@ -1,0 +1,132 @@
+.period-calendar {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 0.35rem;
+  text-align: center;
+}
+.period-calendar strong,
+.period-calendar time {
+  padding: 0.4rem 0.15rem;
+}
+.period-calendar time[data-obligations="true"] {
+  background: var(--hover);
+  border: 1px solid currentColor;
+  border-radius: 0.55rem;
+}
+.period-calendar time small {
+  display: block;
+}
+.planning-chart {
+  height: 15rem;
+  min-width: 0;
+  width: 100%;
+}
+.planning-table {
+  max-width: 100%;
+  overflow-x: auto;
+}
+.planning-table table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+.planning-table :is(th, td) {
+  border-bottom: 1px solid var(--border);
+  padding: 0.65rem 0.75rem;
+  text-align: start;
+  white-space: nowrap;
+}
+.finance-record progress,
+.goal progress {
+  appearance: none;
+  width: 100%;
+  height: 0.5rem;
+  overflow: hidden;
+  border: 0;
+  border-radius: 99px;
+  background: var(--hover);
+}
+.finance-record progress::-webkit-progress-bar,
+.goal progress::-webkit-progress-bar {
+  background: var(--hover);
+}
+.finance-record progress::-webkit-progress-value,
+.goal progress::-webkit-progress-value {
+  background: var(--chart-income);
+  border-radius: 99px;
+}
+.finance-record progress::-moz-progress-bar,
+.goal progress::-moz-progress-bar {
+  background: var(--chart-income);
+  border-radius: 99px;
+}
+.backup-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+  gap: 0.6rem;
+}
+.backup-summary div {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+.backup-summary dd {
+  margin: 0;
+  font-weight: 700;
+}
+@media print {
+  @page {
+    size: landscape;
+    margin: 12mm;
+  }
+  body:has(.report-print) {
+    background: white;
+  }
+  body:has(.report-print)
+    :is(
+      .sidebar,
+      .topbar,
+      .mobile-nav,
+      .mobile-header,
+      .report-controls,
+      .report-chart,
+      .finance-heading,
+      .finance-storage,
+      .skip-link,
+      .toast
+    ) {
+    display: none !important;
+  }
+  body:has(.report-print)
+    :is(.app-shell, .main-area, .workspace, .site-main, main, .finance-page) {
+    display: block;
+    width: auto;
+    margin: 0;
+    padding: 0;
+    overflow: visible;
+  }
+  .report-print,
+  .report-print :is(.panel, .summary-card, p, small, h2) {
+    color: black !important;
+    background: white !important;
+    box-shadow: none !important;
+  }
+  .report-print .panel {
+    margin-block: 0.5rem;
+  }
+  .report-print .planning-table {
+    overflow: visible;
+  }
+  .report-print .planning-table :is(td, th) {
+    white-space: normal;
+    padding: 4pt;
+    font-size: 8pt;
+    border-color: #ccc;
+  }
+  .report-print tr {
+    break-inside: avoid;
+  }
+  .report-print thead {
+    display: table-header-group;
+  }
+}

@@ -37,6 +37,10 @@ export type TransactionFormRequest = {
   contributionId?: string;
   originalTransactionId?: string;
   categoryId?: string;
+  subcategoryId?: string;
+  paymentMethod?: Transaction["paymentMethod"];
+  lockedType?: boolean;
+  regularOnly?: boolean;
   merchant?: string;
   amountInPaise?: number;
 };
@@ -110,10 +114,12 @@ export default function TransactionForm({
   request,
   onClose,
   onSaved,
+  onCommit,
 }: {
   request: TransactionFormRequest;
   onClose: () => void;
   onSaved?: () => void;
+  onCommit?: (row: Transaction) => string | undefined;
 }) {
   const data = useAppSelector((state) => state.financial.data);
   const month = useAppSelector((state) => state.workspace.month);
@@ -134,7 +140,14 @@ export default function TransactionForm({
   const accountId =
     current?.accountId ??
     request.accountId ??
-    data.accounts.find(({ archived }) => !archived)?.id ??
+    data.accounts.find(
+      ({ id, archived, type }) =>
+        !archived &&
+        type !== "loan" &&
+        id === data.planning.preferences.defaultAccount,
+    )?.id ??
+    data.accounts.find(({ archived, type }) => !archived && type !== "loan")
+      ?.id ??
     "";
   const today = dateOnly(new Date());
   const selectedDay =
@@ -161,6 +174,7 @@ export default function TransactionForm({
     notes: current?.notes ?? "",
     paymentMethod:
       current?.paymentMethod ??
+      request.paymentMethod ??
       (type === "transfer" || type === "income" ? "Bank transfer" : "UPI"),
     accountId,
     destinationAccountId:
@@ -174,7 +188,7 @@ export default function TransactionForm({
     subcategoryId:
       current?.type === "expense" || current?.type === "income"
         ? (current.subcategoryId ?? "")
-        : "",
+        : (request.subcategoryId ?? ""),
     expenseClassification:
       current?.type === "expense" ? current.expenseClassification : "essential",
     eventId:
@@ -225,7 +239,7 @@ export default function TransactionForm({
   );
   const accounts = data.accounts.filter(
     (item) =>
-      !item.archived ||
+      (!item.archived && item.type !== "loan") ||
       (editing &&
         (item.id === current?.accountId ||
           (current?.type === "transfer" &&
@@ -336,7 +350,9 @@ export default function TransactionForm({
         break;
     }
     submitted.current = true;
-    const error = run({ kind: "save-transaction", row });
+    const error = onCommit
+      ? onCommit(row)
+      : run({ kind: "save-transaction", row });
     if (error) {
       setIssue(error);
       submitted.current = false;
@@ -373,7 +389,10 @@ export default function TransactionForm({
                 type="button"
                 aria-pressed={values.type === item}
                 key={item}
-                disabled={Boolean(vendorId || contributionId) && item !== type}
+                disabled={
+                  Boolean(request.lockedType || vendorId || contributionId) &&
+                  item !== type
+                }
                 onClick={() => changeType(item)}
               >
                 {transactionLabels[item]}
@@ -557,28 +576,30 @@ export default function TransactionForm({
                     ))}
                   </select>
                 </Field>
-                <Field name="Expense association">
-                  <select
-                    {...register("eventId", {
-                      onChange: () =>
-                        setValue("allocationId", "", { shouldDirty: true }),
-                    })}
-                    disabled={Boolean(vendorId)}
-                  >
-                    <option value="">Regular expense</option>
-                    {data.events
-                      .filter(
-                        (event) =>
-                          acceptsNewEventEntries(event) ||
-                          event.id === oldExpense?.eventId,
-                      )
-                      .map(({ id, name }) => (
-                        <option key={id} value={id}>
-                          {name}
-                        </option>
-                      ))}
-                  </select>
-                </Field>
+                {!request.regularOnly && (
+                  <Field name="Expense association">
+                    <select
+                      {...register("eventId", {
+                        onChange: () =>
+                          setValue("allocationId", "", { shouldDirty: true }),
+                      })}
+                      disabled={Boolean(vendorId)}
+                    >
+                      <option value="">Regular expense</option>
+                      {data.events
+                        .filter(
+                          (event) =>
+                            acceptsNewEventEntries(event) ||
+                            event.id === oldExpense?.eventId,
+                        )
+                        .map(({ id, name }) => (
+                          <option key={id} value={id}>
+                            {name}
+                          </option>
+                        ))}
+                    </select>
+                  </Field>
+                )}
                 {values.eventId && (
                   <Field name="Event budget allocation">
                     <select {...register("allocationId")}>

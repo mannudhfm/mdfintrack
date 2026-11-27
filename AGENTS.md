@@ -11,6 +11,8 @@ Use npm, Vite, Tailwind CSS, React Router, Redux Toolkit, Recharts, Lucide, Reac
 - Use fictional demo data. Keep statement documents and environment files out of Git.
 - Keep vendor and contribution actuals in the shared ledger. Store draft import rows only in the wizard. Keep file selection limited to metadata and use demo fixtures for extraction.
 - Validate a full import or undo, save through the versioned repository, and publish the resulting state to Redux only after the save succeeds.
-- Obtain explicit approval before starting Phase 4. Leave the local repository without remotes unless the user requests one.
+- Keep recurring occurrences, goal reservations, and simulations separate from booked movements. A loan owns one liability account. Disbursement and principal repayment use paired transfers, and interest and fees use regular expenses.
+- Save grouped planning mutations, imports, reversals, restore, and reset through the repository before publishing their financial state. Preserve stable posting dates and source metadata.
+- Phase 4 covers the browser frontend. Obtain approval before starting backend development. Leave the local repository without remotes unless the user requests one.
 
 Start with [README](README.md), [product requirements](docs/PRODUCT_REQUIREMENTS.md), [UI design](docs/UI_DESIGN.md), [design system](docs/DESIGN_SYSTEM.md), [implementation plan](docs/IMPLEMENTATION_PLAN.md), and [project status](docs/PROJECT_STATUS.md). Update status when scope, verification, or known issues change.

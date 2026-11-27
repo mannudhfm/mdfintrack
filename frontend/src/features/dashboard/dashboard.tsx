@@ -7,39 +7,37 @@ import {
   ArrowUp,
   ArrowUpRight,
   CalendarDays,
-  Car,
   CreditCard,
   FileUp,
-  House,
   Landmark,
   PartyPopper,
-  Phone,
   PiggyBank,
-  Play,
   Plus,
   Receipt,
-  Shield,
   ShoppingBasket,
   Target,
   Wallet,
-  Wifi,
 } from "lucide-react";
 import { useAppSelector } from "@/app/store";
 import { MonthPicker } from "@/components/common/month-picker";
 import { Button } from "@/components/ui/button";
-import { goals, upcoming } from "@/mocks/ledger";
-import {
-  DEMO_SAVINGS_ACCOUNT,
-  demoBudgetLimits,
-} from "@/features/financial/seed";
 import {
   transactionLabels,
   type AccountType,
 } from "@/features/financial/model";
 import { dayLabel, inr, monthLabel } from "@/utils/format";
+import {
+  budgetOverview,
+  listOccurrences,
+  loanObligations,
+  loanOutstanding,
+  reservedSavings,
+  trackedWorth,
+} from "@/features/financial/planning-calculations";
 import { CashFlow, Sparkline, SpendingBreakdown } from "./charts";
 import {
   indexById,
+  dateOnly,
   monthRange,
   offsetPeriod,
   percentageChange,
@@ -67,18 +65,15 @@ const metrics = [
     color: "rose",
   },
   { key: "income", label: "Total income", icon: ArrowDownLeft, color: "mint" },
-  { key: "surplus", label: "Monthly surplus", icon: Wallet, color: "blue" },
+  {
+    key: "surplus",
+    label: "Income minus expenses",
+    icon: Wallet,
+    color: "blue",
+  },
   { key: "event", label: "Event expenses", icon: PartyPopper, color: "violet" },
 ] as const;
 
-const paymentIcons = {
-  home: House,
-  wifi: Wifi,
-  phone: Phone,
-  shield: Shield,
-  car: Car,
-  play: Play,
-};
 const accountIcons: Record<AccountType, typeof Wallet> = {
   bank: Landmark,
   savings: PiggyBank,
@@ -86,6 +81,7 @@ const accountIcons: Record<AccountType, typeof Wallet> = {
   credit: CreditCard,
   wallet: Wallet,
   other: Wallet,
+  loan: Landmark,
 };
 const transactionIcons = {
   expense: ShoppingBasket,
@@ -152,26 +148,40 @@ export function Dashboard() {
       ...summarizeLedger(withinRange(ledger, monthRange(period)), index),
     };
   });
-  const budget = Object.values(demoBudgetLimits).reduce(
-    (sum, amount) => sum + amount,
-    0,
-  );
-  const budgetPercent = Math.round((summary.regular / budget) * 100);
-  const spending = totalsByCategory(entries, index, "regular");
-  const budgetRows = Object.entries(demoBudgetLimits)
-    .map(([id, limit]) => {
-      const amount = spending.get(id)?.amount ?? 0;
-      return {
-        id,
-        name: categoryIndex.get(id)?.name ?? "Uncategorized",
-        limit,
-        amount,
-        percent: Math.round((amount / limit) * 100),
-      };
-    })
+  const monthlyBudget = budgetOverview(data, month);
+  const budget = monthlyBudget.budget?.amount ?? 0;
+  const budgetPercent = budget
+    ? Math.round((summary.regular / budget) * 100)
+    : 0;
+  const warnAt =
+    monthlyBudget.budget?.warning ?? data.planning.preferences.budgetWarning;
+  const budgetRows = monthlyBudget.rows
+    .map(({ allocation, label, actual }) => ({
+      name: label,
+      amount: actual,
+      limit: allocation.amount,
+      percent: allocation.amount
+        ? Math.round((actual * 100) / allocation.amount)
+        : 0,
+    }))
     .sort((a, b) => b.percent - a.percent);
   const [showBudgets, setShowBudgets] = useState(false);
   const paymentsMonth = offsetPeriod(month, 1);
+  const upcoming = listOccurrences(
+    data,
+    monthRange(paymentsMonth),
+    dateOnly(new Date()),
+  ).filter(({ status }) => status !== "Paid" && status !== "Skipped");
+  const upcomingLoans = loanObligations(
+    data,
+    monthRange(paymentsMonth),
+    dateOnly(new Date()),
+  );
+  const asOf = monthRange(month).to;
+  const outstanding = data.planning.loans.reduce(
+    (sum, loan) => sum + loanOutstanding(data, loan, asOf),
+    0,
+  );
   const vendorPayments = data.vendors
     .filter(({ due }) => due.startsWith(paymentsMonth + "-"))
     .map((vendor) => ({
@@ -186,22 +196,9 @@ export function Dashboard() {
   const activeEvents = data.events.filter(
     ({ status, archived }) => status === "In progress" && !archived,
   );
-  const savingsAccount = accounts.find(
-    ({ id, archived }) => id === DEMO_SAVINGS_ACCOUNT && !archived,
-  );
-  const goalFunding = savingsAccount
-    ? Math.max(0, summarizeAccount(savingsAccount, ledger).position)
-    : 0;
-  let cumulativeShare = 0;
-  const goalPreviews = goals.map(({ name, share, target }) => {
-    const before = Math.floor((goalFunding * cumulativeShare) / 100);
-    cumulativeShare += share;
-    return {
-      name,
-      target,
-      saved: Math.floor((goalFunding * cumulativeShare) / 100) - before,
-    };
-  });
+  const goalPreviews = data.planning.goals
+    .filter(({ status }) => status === "Active")
+    .slice(0, 3);
   const recent = [...entries]
     .sort(
       (a, b) =>
@@ -357,69 +354,90 @@ export function Dashboard() {
             </div>
             <PanelLink to="/budgets" />
           </header>
-          <div className="budget-summary">
-            <div>
-              <strong>{inr(summary.regular)}</strong>
-              <small> of {inr(budget)}</small>
-            </div>
-            <span className="pill">{budgetPercent}% used</span>
-          </div>
-          <Progress
-            value={budgetPercent}
-            label="Monthly budget used"
-            tone={summary.regular > budget ? "rose" : "violet"}
-          />
-          <p
-            className={
-              "budget-balance " +
-              (summary.regular > budget ? "negative" : "positive")
-            }
-          >
-            {inr(Math.abs(budget - summary.regular))}{" "}
-            {summary.regular > budget ? "over budget" : "remaining"}
-          </p>
-          <div className="budget-rows">
-            {(showBudgets ? budgetRows : budgetRows.slice(0, 3)).map(
-              ({ name, amount, limit, percent }) => (
-                <div className="budget-row" key={name}>
-                  <div>
-                    <span>{name}</span>
-                    <small
-                      className={
-                        amount > limit
-                          ? "negative"
-                          : percent >= 80
-                            ? "warning"
-                            : ""
-                      }
-                    >
-                      {amount > limit
-                        ? "Over · "
-                        : percent >= 80
-                          ? "Near limit · "
-                          : ""}
-                      {inr(amount)} / {inr(limit)}
-                    </small>
-                  </div>
-                  <Progress
-                    label={name + " budget used"}
-                    value={percent}
-                    tone={
-                      amount > limit ? "rose" : percent >= 80 ? "amber" : "mint"
-                    }
-                  />
+          {!monthlyBudget.budget ? (
+            <p className="empty-text">
+              No budget defined for {monthLabel(month)}.{" "}
+              <Link className="text-button" to="/budgets">
+                Create a budget
+              </Link>
+            </p>
+          ) : (
+            <>
+              <div className="budget-summary">
+                <div>
+                  <strong>{inr(summary.regular)}</strong>
+                  <small> of {inr(budget)}</small>
                 </div>
-              ),
-            )}
-            <button
-              className="text-button"
-              type="button"
-              aria-expanded={showBudgets}
-              onClick={() => setShowBudgets(!showBudgets)}
-            >
-              {showBudgets ? "Show fewer categories" : "Show budget categories"}
-            </button>
-          </div>
+                <span className="pill">
+                  {budget ? budgetPercent + "% used" : monthlyBudget.status}
+                </span>
+              </div>
+              <Progress
+                value={budgetPercent}
+                label="Monthly budget used"
+                tone={summary.regular > budget ? "rose" : "violet"}
+              />
+              <p
+                className={
+                  "budget-balance " +
+                  (summary.regular > budget ? "negative" : "positive")
+                }
+              >
+                {inr(Math.abs(budget - summary.regular))}{" "}
+                {summary.regular > budget ? "over budget" : "remaining"}
+              </p>
+              <div className="budget-rows">
+                {(showBudgets ? budgetRows : budgetRows.slice(0, 3)).map(
+                  ({ name, amount, limit, percent }) => (
+                    <div className="budget-row" key={name}>
+                      <div>
+                        <span>{name}</span>
+                        <small
+                          className={
+                            amount > limit
+                              ? "negative"
+                              : percent >= warnAt
+                                ? "warning"
+                                : ""
+                          }
+                        >
+                          {amount > limit
+                            ? "Over · "
+                            : percent >= warnAt
+                              ? "Near limit · "
+                              : ""}
+                          {inr(amount)} / {inr(limit)}
+                        </small>
+                      </div>
+                      <Progress
+                        label={name + " budget used"}
+                        value={percent}
+                        tone={
+                          amount > limit
+                            ? "rose"
+                            : percent >= warnAt
+                              ? "amber"
+                              : "mint"
+                        }
+                      />
+                    </div>
+                  ),
+                )}
+                {budgetRows.length > 3 && (
+                  <button
+                    className="text-button"
+                    type="button"
+                    aria-expanded={showBudgets}
+                    onClick={() => setShowBudgets(!showBudgets)}
+                  >
+                    {showBudgets
+                      ? "Show fewer categories"
+                      : "Show budget categories"}
+                  </button>
+                )}
+              </div>
+            </>
+          )}
         </section>
 
         <section className="panel">
@@ -431,26 +449,42 @@ export function Dashboard() {
             <PanelLink to="/recurring" />
           </header>
           <ul className="entry-list">
-            {upcoming.map(({ name, day, amount, status, icon }) => {
-              const Icon = paymentIcons[icon];
+            {upcoming.map(({ item, occurrence, status }) => {
               return (
-                <li key={name}>
+                <li key={occurrence.id}>
                   <span className="list-icon violet">
-                    <Icon size={16} />
+                    <CalendarDays size={16} />
                   </span>
                   <div className="list-main">
-                    <strong>{name}</strong>
-                    <small>{dayLabel(paymentsMonth + "-" + day)}</small>
+                    <strong>{item.name}</strong>
+                    <small>{dayLabel(occurrence.due)}</small>
                   </div>
                   <div className="list-end">
-                    <strong>{inr(amount)}</strong>
-                    <small className={status === "Due soon" ? "warning" : ""}>
+                    <strong>{inr(item.amount)}</strong>
+                    <small className={status === "Upcoming" ? "" : "warning"}>
                       {status}
                     </small>
                   </div>
                 </li>
               );
             })}
+            {upcomingLoans.map(({ loan, date, status }) => (
+              <li key={loan.id + date}>
+                <span className="list-icon violet">
+                  <Landmark size={16} />
+                </span>
+                <div className="list-main">
+                  <Link className="text-button" to={"/loans/" + loan.id}>
+                    {loan.name}
+                  </Link>
+                  <small>Loan EMI · {dayLabel(date)}</small>
+                </div>
+                <div className="list-end">
+                  <strong>{inr(loan.emi)}</strong>
+                  <small>{status}</small>
+                </div>
+              </li>
+            ))}
             {vendorPayments.map(({ vendor, event, pending }) => (
               <li key={vendor.id}>
                 <span className="list-icon violet">
@@ -600,26 +634,34 @@ export function Dashboard() {
           <header className="panel-header">
             <div>
               <h2>Savings goals</h2>
-              <p>Demo allocation of the tracked savings balance</p>
+              <p>Funds reserved from tracked accounts</p>
             </div>
             <PanelLink to="/goals" />
           </header>
-          {goalPreviews.map(({ name, target, saved }) => (
-            <div className="goal" key={name}>
-              <div className="goal-title">
-                <Target size={16} />
-                <strong>{name}</strong>
+          {!goalPreviews.length && (
+            <p className="empty-text">
+              Your active savings goals will appear here.
+            </p>
+          )}
+          {goalPreviews.map(({ id, name, amount }) => {
+            const saved = reservedSavings(data, { goalId: id });
+            return (
+              <div className="goal" key={id}>
+                <div className="goal-title">
+                  <Target size={16} />
+                  <strong>{name}</strong>
+                </div>
+                <p>
+                  {inr(saved)} saved of {inr(amount)}
+                </p>
+                <Progress
+                  label={name + " funded"}
+                  value={Math.round((saved / amount) * 100)}
+                  tone="mint"
+                />
               </div>
-              <p>
-                {inr(saved)} saved of {inr(target)}
-              </p>
-              <Progress
-                label={name + " funded"}
-                value={Math.round((saved / target) * 100)}
-                tone="mint"
-              />
-            </div>
-          ))}
+            );
+          })}
         </section>
         <section className="panel">
           <header className="panel-header">
@@ -631,7 +673,7 @@ export function Dashboard() {
           </header>
           <ul className="entry-list accounts-list">
             {accounts
-              .filter(({ archived }) => !archived)
+              .filter(({ archived, type }) => !archived && type !== "loan")
               .map((account) => {
                 const Icon = accountIcons[account.type];
                 const balance = summarizeAccount(account, ledger);
@@ -662,6 +704,23 @@ export function Dashboard() {
                 );
               })}
           </ul>
+          <div className="goal">
+            <div className="finance-inline">
+              <Link className="text-button finance-grow" to="/loans">
+                Loan principal at month end
+              </Link>
+              <strong>{inr(outstanding)}</strong>
+            </div>
+            <div className="finance-inline">
+              <Link
+                className="text-button finance-grow"
+                to="/reports?report=net-worth"
+              >
+                Tracked net worth at month end
+              </Link>
+              <strong>{inr(trackedWorth(data, asOf).net)}</strong>
+            </div>
+          </div>
         </section>
       </div>
       <footer className="dashboard-footer">

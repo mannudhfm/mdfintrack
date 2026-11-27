@@ -13,6 +13,7 @@ export const accountTypes = [
   "credit",
   "wallet",
   "other",
+  "loan",
 ] as const;
 export const paymentMethods = [
   "UPI",
@@ -259,7 +260,7 @@ export const legacyDatasetSchema = z.object({
   accounts: z.array(accountSchema),
   categories: z.array(categorySchema),
 });
-export const datasetSchema = legacyDatasetSchema.extend({
+export const versionTwoDatasetSchema = legacyDatasetSchema.extend({
   events: z.array(eventSchema),
   allocations: z.array(allocationSchema),
   vendors: z.array(vendorSchema),
@@ -267,6 +268,187 @@ export const datasetSchema = legacyDatasetSchema.extend({
   merchantRules: z.array(merchantRuleSchema),
   importBatches: z.array(importBatchSchema),
 });
+const warningPercent = z.number().int().min(1).max(100);
+export const monthlyBudgetSchema = z.object({
+  month: monthSchema,
+  amount: budgetMoney,
+  warning: warningPercent,
+});
+export const categoryBudgetSchema = z.object({
+  id,
+  month: monthSchema,
+  categoryId: id,
+  subcategoryId: id.optional(),
+  amount: budgetMoney,
+});
+export const frequencies = [
+  "Weekly",
+  "Every two weeks",
+  "Monthly",
+  "Quarterly",
+  "Half-yearly",
+  "Yearly",
+  "Custom days",
+] as const;
+export const planStatuses = [
+  "Active",
+  "Paused",
+  "Completed",
+  "Archived",
+] as const;
+export const recurringSchema = z.object({
+  id,
+  name,
+  merchant: name,
+  description: text,
+  notes: text,
+  amount: positiveMoney,
+  variable: z.boolean(),
+  categoryId: id,
+  subcategoryId: id.optional(),
+  accountId: id,
+  paymentMethod: z.enum(paymentMethods),
+  frequency: z.enum(frequencies),
+  interval: z.number().int().min(1).max(365),
+  start: dateSchema,
+  firstDue: dateSchema,
+  anchor: dateSchema,
+  end: dateSchema.optional(),
+  reminderDays: z.number().int().min(0).max(365),
+  status: z.enum(planStatuses),
+  subscription: z.boolean(),
+});
+export const occurrenceSchema = z.object({
+  id,
+  itemId: id,
+  scheduled: dateSchema,
+  due: dateSchema,
+  skipped: z.boolean(),
+  transactionId: id.optional(),
+});
+export const goalTypes = [
+  "Emergency fund",
+  "Car purchase",
+  "Plot purchase",
+  "House purchase",
+  "Vacation",
+  "Wedding",
+  "Education",
+  "Electronics",
+  "Retirement",
+  "Custom",
+] as const;
+export const savingsGoalSchema = z.object({
+  id,
+  name,
+  type: z.enum(goalTypes),
+  amount: positiveMoney,
+  target: dateSchema,
+  start: dateSchema,
+  linkedAccountId: id.optional(),
+  priority: z.enum(["High", "Normal", "Low"]),
+  color,
+  icon,
+  notes: text,
+  status: z.enum(planStatuses),
+});
+export const savingsAllocationSchema = z.object({
+  id,
+  goalId: id,
+  accountId: id,
+  amount: positiveMoney,
+  kind: z.enum(["reserve", "release"]),
+  transferId: id.optional(),
+  date: dateSchema,
+  notes: text,
+});
+export const loanTypes = [
+  "Car loan",
+  "Home loan",
+  "Plot loan",
+  "Personal loan",
+  "Education loan",
+  "Vehicle loan",
+  "Other borrowing",
+] as const;
+export const loanSchema = z.object({
+  id,
+  name,
+  type: z.enum(loanTypes),
+  lender: name,
+  principal: positiveMoney,
+  liabilityId: id,
+  annualBps: z.number().int().min(0).max(10000),
+  rateType: z.enum(["Fixed", "Variable"]),
+  start: dateSchema,
+  months: z.number().int().min(1).max(600),
+  emi: positiveMoney,
+  firstDue: dateSchema,
+  accountId: id,
+  processingFee: budgetMoney,
+  notes: text,
+  status: z.enum(["Active", "Closed", "Archived"]),
+});
+export const loanPaymentSchema = z.object({
+  id,
+  loanId: id,
+  date: dateSchema,
+  due: dateSchema.optional(),
+  kind: z.enum(["Disbursement", "EMI", "Prepayment", "Fee"]),
+  principalId: id.optional(),
+  interestId: id.optional(),
+  feeId: id.optional(),
+  matchedExpense: transactionSchema.optional(),
+});
+export const reportPeriods = [
+  "Current month",
+  "Previous month",
+  "Last three months",
+  "Last six months",
+  "Calendar year",
+  "Indian financial year",
+  "Custom",
+] as const;
+export const financialPreferencesSchema = z.object({
+  currency: z.enum(["Symbol", "Code"]),
+  dateFormat: z.enum(["DD MMM YYYY", "DD/MM/YYYY", "YYYY-MM-DD"]),
+  yearStart: z.number().int().min(1).max(12),
+  defaultAccount: id.optional(),
+  pageSize: z.union([z.literal(10), z.literal(20), z.literal(50)]),
+  reportPeriod: z.enum(reportPeriods),
+  budgetWarning: warningPercent,
+  reminders: z.object({
+    budgets: z.boolean(),
+    recurring: z.boolean(),
+    overdue: z.boolean(),
+    emi: z.boolean(),
+    goals: z.boolean(),
+  }),
+});
+export const planningSchema = z.object({
+  budgets: z.array(monthlyBudgetSchema),
+  categoryBudgets: z.array(categoryBudgetSchema),
+  recurring: z.array(recurringSchema),
+  occurrences: z.array(occurrenceSchema),
+  goals: z.array(savingsGoalSchema),
+  savings: z.array(savingsAllocationSchema),
+  loans: z.array(loanSchema),
+  loanPayments: z.array(loanPaymentSchema),
+  preferences: financialPreferencesSchema,
+});
+export const datasetSchema = versionTwoDatasetSchema.extend({
+  planning: planningSchema,
+});
+export type Planning = z.infer<typeof planningSchema>;
+export type MonthlyBudget = z.infer<typeof monthlyBudgetSchema>;
+export type CategoryBudget = z.infer<typeof categoryBudgetSchema>;
+export type RecurringItem = z.infer<typeof recurringSchema>;
+export type RecurringOccurrence = z.infer<typeof occurrenceSchema>;
+export type SavingsGoal = z.infer<typeof savingsGoalSchema>;
+export type SavingsAllocation = z.infer<typeof savingsAllocationSchema>;
+export type Loan = z.infer<typeof loanSchema>;
+export type LoanPayment = z.infer<typeof loanPaymentSchema>;
+export type FinancialPreferences = z.infer<typeof financialPreferencesSchema>;
 export type Dataset = z.infer<typeof datasetSchema>;
 export type Transaction = z.infer<typeof transactionSchema>;
 export type TransactionType = Transaction["type"];
@@ -310,6 +492,7 @@ export const accountLabels: Record<AccountType, string> = {
   credit: "Credit card",
   wallet: "Digital wallet",
   other: "Other account",
+  loan: "Loan liability",
 };
 export const transactionLabels: Record<TransactionType, string> = {
   expense: "Expense",

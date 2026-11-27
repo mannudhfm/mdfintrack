@@ -12,6 +12,7 @@ import {
 
 it("migrates an existing Phase 2 dataset without changing the ledger, balances, IDs, or month", () => {
   const old = legacyDatasetSchema.parse(createDemoDataset());
+  old.accounts = old.accounts.filter(({ type }) => type !== "loan");
   old.categories = old.categories.filter(
     ({ id }) => id !== "income-event-contribution",
   );
@@ -37,11 +38,12 @@ it("migrates an existing Phase 2 dataset without changing the ledger, balances, 
   expect(data.accounts).toEqual(old.accounts);
   expect(data.categories).toEqual(expect.arrayContaining(old.categories));
   expect(data.events.map(({ id }) => id)).toContain("family-celebration");
-  expect(JSON.parse(raw).version).toBe(2);
+  expect(JSON.parse(raw).version).toBe(3);
 });
 
 it("keeps a deliberately empty ledger empty and blocks invalid migrations without rewriting storage", () => {
   const old = legacyDatasetSchema.parse(createDemoDataset());
+  old.accounts = old.accounts.filter(({ type }) => type !== "loan");
   old.transactions = [];
   let raw = JSON.stringify({ version: 1, data: old });
   const makeRepo = () =>

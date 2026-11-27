@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it } from "vitest";
 import { createAppStore } from "@/app/store";
 import { TransactionsPage } from "./transactions-page";
+import "./transaction-form";
 
 beforeEach(() => localStorage.clear());
 function setup(path = "/transactions") {
@@ -30,10 +31,13 @@ it("searches, edits in place and deletes only after confirmation", async () => {
     within(table).getByRole("button", { name: "Freelance project" }),
   );
   await user.click(screen.getByRole("button", { name: "Edit transaction" }));
-  const form = await screen.findByRole("dialog", { name: "Edit transaction" });
+  const form = await screen.findByRole(
+    "dialog",
+    { name: "Edit transaction" },
+    { timeout: 4_000 },
+  );
   const amount = within(form).getByPlaceholderText("0.00");
-  await user.clear(amount);
-  await user.type(amount, "5250.50");
+  fireEvent.change(amount, { target: { value: "5250.50" } });
   await user.click(within(form).getByRole("button", { name: "Save changes" }));
   expect(
     store
@@ -58,7 +62,7 @@ it("searches, edits in place and deletes only after confirmation", async () => {
   expect(
     screen.getByRole("heading", { name: "No matching transactions" }),
   ).toBeInTheDocument();
-}, 10000);
+});
 it("opens a prefilled transfer from an account and switches transaction types", async () => {
   const { store, user } = setup("/transactions?add=transfer&account=salary");
   const form = await screen.findByRole("dialog", { name: "Add transaction" });

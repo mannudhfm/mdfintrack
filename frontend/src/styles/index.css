@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "./finance.css";
+@import "./planning.css";
 @import "./phase3.css";
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 

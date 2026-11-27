@@ -1,6 +1,6 @@
 import { Provider } from "react-redux";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it } from "vitest";
 import { createAppStore } from "@/app/store";
@@ -8,6 +8,7 @@ import { summarizeAccount } from "@/features/financial/calculations";
 import { execute } from "@/features/financial/state";
 import { AppShell } from "@/layouts/app-shell";
 import { Dashboard } from "./dashboard";
+import "@/features/transactions/transaction-form";
 
 function renderDashboard() {
   const store = createAppStore();
@@ -58,14 +59,12 @@ it("adds a validated demo transaction and updates the selected dashboard", async
     within(dialog).getByRole("button", { name: "Add transaction" }),
   );
   expect(screen.getAllByRole("alert")).toHaveLength(2);
-  await user.type(
-    within(dialog).getByRole("textbox", { name: /Merchant/ }),
-    "Demo market",
-  );
-  await user.type(
-    within(dialog).getByRole("textbox", { name: /Amount/ }),
-    "500",
-  );
+  fireEvent.change(within(dialog).getByRole("textbox", { name: /Merchant/ }), {
+    target: { value: "Demo market" },
+  });
+  fireEvent.change(within(dialog).getByRole("textbox", { name: /Amount/ }), {
+    target: { value: "500" },
+  });
   await user.click(
     within(dialog).getByRole("button", { name: "Add transaction" }),
   );

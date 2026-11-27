@@ -6,13 +6,23 @@ import "@fontsource-variable/inter";
 import "@/styles/index.css";
 import { createAppStore } from "@/app/store";
 import { router } from "@/app/router";
+import { configureFinancialDisplay } from "@/utils/format";
+import { pwaInstaller } from "@/features/theme/pwa-install";
 
 const root = document.getElementById("root");
 if (!root) throw new Error("Missing app root");
+const store = createAppStore();
+const applyPreferences = () =>
+  configureFinancialDisplay(
+    store.getState().financial.data.planning.preferences,
+  );
+applyPreferences();
+store.subscribe(applyPreferences);
+pwaInstaller.watch();
 
 createRoot(root).render(
   <StrictMode>
-    <Provider store={createAppStore()}>
+    <Provider store={store}>
       <RouterProvider router={router} />
     </Provider>
   </StrictMode>,

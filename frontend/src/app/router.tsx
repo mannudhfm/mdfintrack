@@ -9,6 +9,24 @@ import { MonthlyExpensesPage } from "@/features/monthly-expenses/monthly-expense
 const EventsPage = lazy(async () => ({
   default: (await import("@/features/events/events-page")).EventsPage,
 }));
+const BudgetsPage = lazy(async () => ({
+  default: (await import("@/features/planning/budgets-page")).BudgetsPage,
+}));
+const RecurringPage = lazy(async () => ({
+  default: (await import("@/features/planning/recurring-page")).RecurringPage,
+}));
+const SavingsPage = lazy(async () => ({
+  default: (await import("@/features/planning/savings-page")).SavingsPage,
+}));
+const LoansPage = lazy(async () => ({
+  default: (await import("@/features/planning/loans-page")).LoansPage,
+}));
+const ReportsPage = lazy(async () => ({
+  default: (await import("@/features/planning/reports-page")).ReportsPage,
+}));
+const SettingsPage = lazy(async () => ({
+  default: (await import("@/features/planning/settings-page")).SettingsPage,
+}));
 const EventDetailsPage = lazy(async () => ({
   default: (await import("@/features/events/event-details-page"))
     .EventDetailsPage,
@@ -27,6 +45,54 @@ export const router = createBrowserRouter([
       { path: "accounts", element: <AccountsPage /> },
       { path: "transactions", element: <TransactionsPage /> },
       { path: "monthly-expenses", element: <MonthlyExpensesPage /> },
+      {
+        path: "budgets",
+        element: (
+          <Suspense fallback={<p role="status">Loading budgets…</p>}>
+            <BudgetsPage />
+          </Suspense>
+        ),
+      },
+      {
+        path: "recurring",
+        element: (
+          <Suspense fallback={<p role="status">Loading recurring expenses…</p>}>
+            <RecurringPage />
+          </Suspense>
+        ),
+      },
+      {
+        path: "goals",
+        element: (
+          <Suspense fallback={<p role="status">Loading savings goals…</p>}>
+            <SavingsPage />
+          </Suspense>
+        ),
+      },
+      {
+        path: "loans/:loanId?",
+        element: (
+          <Suspense fallback={<p role="status">Loading loans…</p>}>
+            <LoansPage />
+          </Suspense>
+        ),
+      },
+      {
+        path: "reports",
+        element: (
+          <Suspense fallback={<p role="status">Loading reports…</p>}>
+            <ReportsPage />
+          </Suspense>
+        ),
+      },
+      {
+        path: "settings",
+        element: (
+          <Suspense fallback={<p role="status">Loading settings…</p>}>
+            <SettingsPage />
+          </Suspense>
+        ),
+      },
       {
         path: "events",
         element: (

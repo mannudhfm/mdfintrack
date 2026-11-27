@@ -396,6 +396,7 @@ export function rowIssue(row: ReviewRow, data: Dataset): string {
         (item) =>
           item.id === row.counterpartId &&
           !item.archived &&
+          item.type !== "loan" &&
           item.openingDate <= row.date,
       ))
   )

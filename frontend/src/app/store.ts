@@ -18,19 +18,30 @@ import {
   financialRepository,
   type FinancialRepository,
 } from "@/features/financial/repository";
-import { monthSchema } from "@/features/financial/model";
+import {
+  datasetSchema,
+  monthSchema,
+  type Dataset,
+} from "@/features/financial/model";
+import { datasetIssue } from "@/features/financial/integrity";
 import {
   prepareImport,
   prepareUndo,
   type ImportChange,
 } from "@/features/statement-import/import-commands";
 import type { ImportRequest } from "@/features/statement-import/import-review";
+import { createDemoDataset } from "@/features/financial/seed";
+import { resolveTheme, type ThemeChoice } from "@/features/theme/preferences";
 
 const workspace = createSlice({
   name: "workspace",
   initialState: () => ({
     month: readPreference<string>("month", selectableMonths, latestMonth),
-    theme: readPreference("theme", ["dark", "light"] as const, "dark"),
+    theme: readPreference<ThemeChoice>(
+      "theme",
+      ["dark", "light", "system"],
+      "dark",
+    ),
     sidebar: readPreference(
       "sidebar",
       ["expanded", "collapsed"] as const,
@@ -43,15 +54,27 @@ const workspace = createSlice({
         state.month = action.payload;
     },
     toggleTheme(state) {
-      state.theme = state.theme === "dark" ? "light" : "dark";
+      state.theme = resolveTheme(state.theme) === "dark" ? "light" : "dark";
+    },
+    setTheme(state, action: PayloadAction<ThemeChoice>) {
+      state.theme = action.payload;
+    },
+    setSidebar(state, action: PayloadAction<"expanded" | "collapsed">) {
+      state.sidebar = action.payload;
     },
     toggleSidebar(state) {
       state.sidebar = state.sidebar === "expanded" ? "collapsed" : "expanded";
     },
   },
+  extraReducers(builder) {
+    builder.addCase(commitDurable, (state, { payload }) => {
+      if (payload.month) state.month = payload.month;
+    });
+  },
 });
 
-export const { selectMonth, toggleTheme, toggleSidebar } = workspace.actions;
+export const { selectMonth, setSidebar, setTheme, toggleTheme, toggleSidebar } =
+  workspace.actions;
 export function createAppStore(
   repository: FinancialRepository = financialRepository(),
 ) {
@@ -87,24 +110,61 @@ export function createAppStore(
   }
   store.subscribe(persist);
   persist();
-  function durable(result: ImportChange | string) {
+  function durable(
+    result: ImportChange | string,
+    planning = false,
+    replacementMonth?: string,
+  ) {
     if (typeof result === "string") return result;
     const state = store.getState();
-    if (state.financial.storageBlocked)
+    if (state.financial.storageBlocked && !replacementMonth)
       return state.financial.storageIssue ?? "Browser storage is blocked.";
-    const issue = repository.save(result.data, state.workspace.month, true);
+    const nextMonth = replacementMonth ?? state.workspace.month;
+    const issue = repository.save(result.data, nextMonth, true);
     if (issue) {
       const failure =
-        "The ledger and import history were not changed. " + issue;
+        (planning
+          ? "Financial data was not changed. "
+          : "The ledger and import history were not changed. ") + issue;
       store.dispatch(storageStatus(failure));
       return failure;
     }
     revision = state.financial.revision + 1;
-    month = state.workspace.month;
-    store.dispatch(commitDurable(result));
+    month = nextMonth;
+    store.dispatch(commitDurable({ ...result, month: replacementMonth }));
     return undefined;
   }
   return Object.assign(store, {
+    restoreFinancialData: (snapshot: Dataset, selectedMonth: string) => {
+      const parsed = datasetSchema.safeParse(snapshot);
+      if (!parsed.success || !monthSchema.safeParse(selectedMonth).success)
+        return "This backup has invalid financial data or a missing selected month.";
+      return durable(
+        datasetIssue(parsed.data) ?? {
+          data: parsed.data,
+          message: "Backup restored.",
+        },
+        true,
+        selectedMonth,
+      );
+    },
+    resetDemoData: () =>
+      durable(
+        { data: createDemoDataset(), message: "Demo data reset." },
+        true,
+        latestMonth,
+      ),
+    commitPlanning: (change: (data: Dataset) => ImportChange | string) => {
+      const result = change(store.getState().financial.data);
+      if (typeof result === "string") return result;
+      const parsed = datasetSchema.safeParse(result.data);
+      return !parsed.success
+        ? "Enter valid values for this financial operation."
+        : durable(
+            datasetIssue(parsed.data) ?? { ...result, data: parsed.data },
+            true,
+          );
+    },
     commitStatementImport: (request: ImportRequest) =>
       durable(prepareImport(store.getState().financial.data, request)),
     undoStatementImport: (batchId: string) =>

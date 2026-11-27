@@ -73,7 +73,9 @@ function ReviewEditor({
   const [learn, setLearn] = useState(false);
   const [issue, setIssue] = useState("");
   const run = useFinancialCommand();
-  const accounts = data.accounts.filter(({ archived }) => !archived);
+  const accounts = data.accounts.filter(
+    ({ archived, type }) => !archived && type !== "loan",
+  );
   const categories = data.categories.filter(
     (item) =>
       !item.archived &&

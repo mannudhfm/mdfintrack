@@ -5,12 +5,15 @@ import {
   datasetSchema,
   CONTRIBUTION_CATEGORY,
   legacyDatasetSchema,
+  versionTwoDatasetSchema,
   MAX_MONEY,
   UNCATEGORIZED,
   transactionSchema,
   type Dataset,
 } from "./model";
 import { phaseThreeCollections, withContributionCategory } from "./event-seed";
+import { planningIssue } from "./planning-integrity";
+import { planningSeed } from "./planning-seed";
 
 export const canonicalName = (value: string) => value.trim().toLowerCase();
 
@@ -219,7 +222,7 @@ export function datasetIssue(data: Dataset): string | null {
       }
     }
   }
-  return null;
+  return planningIssue(data);
 }
 
 export function restoreDataset(input: unknown): Dataset | null {
@@ -239,7 +242,17 @@ export function migrateV1(input: unknown): Dataset | null {
     ...parsed.data,
     categories,
     ...phaseThreeCollections(categories),
+    planning: planningSeed(categories),
   });
+}
+export function migrateV2(input: unknown): Dataset | null {
+  const parsed = versionTwoDatasetSchema.safeParse(input);
+  return parsed.success
+    ? restoreDataset({
+        ...parsed.data,
+        planning: planningSeed(parsed.data.categories),
+      })
+    : null;
 }
 
 export { accountSchema, categorySchema, transactionSchema };

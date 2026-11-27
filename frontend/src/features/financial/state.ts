@@ -25,6 +25,7 @@ import {
   type Transaction,
 } from "./model";
 import { createDemoDataset } from "./seed";
+import { loanLinkFor } from "./planning-integrity";
 import { acceptsNewEventEntries, eventFinancials } from "./event-calculations";
 
 export type FinancialCommand =
@@ -49,8 +50,7 @@ export type FinancialCommand =
       updatedAt: string;
     }
   | { kind: "save-rule"; rule: MerchantRule }
-  | { kind: "delete-rule"; id: string }
-  | { kind: "reset" };
+  | { kind: "delete-rule"; id: string };
 
 export type FinancialState = {
   data: Dataset;
@@ -78,6 +78,8 @@ export function applyFinancialCommand(
       if (!parsed.success) return "Enter valid transaction details.";
       const row = parsed.data;
       const existing = data.transactions.find(({ id }) => id === row.id);
+      if (existing && loanLinkFor(data, existing))
+        return "Edit linked loan entries from Loans & Debts.";
       if (!existing && row.source === "statement_import")
         return "Statement transactions must be confirmed as a batch.";
       if ((row.type === "expense" || row.type === "income") && row.eventId) {
@@ -175,9 +177,23 @@ export function applyFinancialCommand(
     case "delete-transactions": {
       const ids = new Set(command.ids);
       if (!ids.size) return "Select at least one transaction.";
+      if (
+        data.transactions.some(
+          (row) => ids.has(row.id) && loanLinkFor(data, row),
+        )
+      )
+        return "Reverse or edit linked payments from Loans & Debts.";
       next = {
         ...data,
         transactions: data.transactions.filter(({ id }) => !ids.has(id)),
+        planning: {
+          ...data.planning,
+          occurrences: data.planning.occurrences.map((row) =>
+            row.transactionId && ids.has(row.transactionId)
+              ? { ...row, transactionId: undefined }
+              : row,
+          ),
+        },
       };
       if (next.transactions.length === data.transactions.length)
         return "The selected transactions no longer exist.";
@@ -197,7 +213,9 @@ export function applyFinancialCommand(
         !category ||
         !selected.length ||
         selected.length !== ids.size ||
-        selected.some((row) => row.type !== category.type)
+        selected.some(
+          (row) => row.type !== category.type || loanLinkFor(data, row),
+        )
       )
         return "Select only income or expense transactions that match the active category type.";
       const updatedAt = new Date().toISOString();
@@ -251,6 +269,8 @@ export function applyFinancialCommand(
       if (!parsed.success) return "Enter valid account details.";
       const account = parsed.data;
       const previous = data.accounts.find(({ id }) => id === account.id);
+      if (account.type === "loan" || previous?.type === "loan")
+        return "Manage loan liability accounts from Loans & Debts.";
       const hasHistory = data.transactions.some((row) =>
         affectsAccount(row, account.id),
       );
@@ -405,8 +425,6 @@ export function applyFinancialCommand(
       };
       message = "Merchant rule deleted.";
       break;
-    case "reset":
-      return { data: createDemoDataset(), message: "Demo data reset." };
   }
   const issue = datasetIssue(next);
   return issue ?? { data: next, message };
@@ -428,10 +446,6 @@ const slice = createSlice({
       state.data = result.data;
       state.notice = { message: result.message, error: false };
       state.revision++;
-      if (action.payload.kind === "reset") {
-        state.storageBlocked = false;
-        state.storageIssue = undefined;
-      }
     },
     storageStatus(state, action: PayloadAction<string | undefined>) {
       state.storageIssue = action.payload;
@@ -441,11 +455,12 @@ const slice = createSlice({
     },
     commitDurable(
       state,
-      action: PayloadAction<{ data: Dataset; message: string }>,
+      action: PayloadAction<{ data: Dataset; message: string; month?: string }>,
     ) {
       state.data = action.payload.data;
       state.notice = { message: action.payload.message, error: false };
       state.storageIssue = undefined;
+      state.storageBlocked = false;
       state.revision++;
     },
   },

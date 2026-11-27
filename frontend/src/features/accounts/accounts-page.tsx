@@ -104,11 +104,13 @@ function AccountForm({
               disabled={hasHistory}
               onChange={(e) => setType(e.target.value as AccountType)}
             >
-              {accountTypes.map((key) => (
-                <option value={key} key={key}>
-                  {accountLabels[key]}
-                </option>
-              ))}
+              {accountTypes
+                .filter((key) => key !== "loan")
+                .map((key) => (
+                  <option value={key} key={key}>
+                    {accountLabels[key]}
+                  </option>
+                ))}
             </select>
           </label>
           <label>
@@ -240,11 +242,12 @@ export function AccountsPage() {
   const [form, setForm] = useState<Account | "new" | null>(null);
   const [details, setDetails] = useState<string>();
   const [archive, setArchive] = useState<Account | null>(null);
-  const [reset, setReset] = useState(false);
-  const balances = accounts.map((account) => ({
-    account,
-    balance: summarizeAccount(account, transactions),
-  }));
+  const balances = accounts
+    .filter(({ type }) => type !== "loan")
+    .map((account) => ({
+      account,
+      balance: summarizeAccount(account, transactions),
+    }));
   const active = balances.filter(({ account }) => !account.archived);
   const cash = active.reduce(
     (sum, { account, balance }) =>
@@ -392,7 +395,9 @@ export function AccountsPage() {
             information only.
           </p>
         </div>
-        <Button onClick={() => setReset(true)}>Reset demo data</Button>
+        <Button asChild>
+          <Link to="/settings">Manage demo data in Settings</Link>
+        </Button>
       </section>
       {opened && !form && (
         <FinanceDialog
@@ -507,18 +512,6 @@ export function AccountsPage() {
               account: { ...archive, archived: true },
             });
             setArchive(null);
-          }}
-        />
-      )}
-      {reset && (
-        <ConfirmAction
-          title="Reset demo data?"
-          description="This replaces all locally saved transactions, categories, and accounts with the original demo dataset."
-          label="Reset demo data"
-          onClose={() => setReset(false)}
-          onConfirm={() => {
-            run({ kind: "reset" });
-            setReset(false);
           }}
         />
       )}

@@ -1,5 +1,17 @@
 # Project status
 
+## Phase 4 progress
+
+- 4A complete. The unchanged Phase 3 baseline passed all 35 tests with one worker, and its production build passed. The v3 migration, planning references, budget calculations, calendar anchors, liability positions, and amortization passed strict TypeScript and 16 focused tests.
+- 4B complete. The budget UI and calculation tests passed for the monthly plan, allocation editing and copying, and ledger-backed actuals. The focused dashboard regressions passed after simplifying the timed input interactions.
+- 4C complete. Recurring schedules, calendar, history, rescheduling, skips, and posting or matching a single ledger expense are connected. The occurrence-link and dashboard regressions passed.
+- 4D complete. Goal editing, reservations, funded transfers, release history, and the calculator are connected. Focused tests verified balance-neutral reservations and income- and expense-neutral transfers.
+- 4E complete. Dedicated loan liabilities, linked payment movements, reversal, amortization, and prepayment simulation are connected. The focused tests passed for the ₹20,000 EMI split, disbursement, prepayment, and cash-neutral matching.
+- 4F complete. Eleven report views support reporting presets, shared filters, insights, CSV, and browser print. Focused tests passed for baseline values, row filtering, cash and loan movements, and spreadsheet-safe CSV.
+- 4G complete. Settings, in-app reminders, PWA information, JSON backup, and the shared demo reset are connected. Focused tests passed for legacy restore, invalid snapshots, and failed writes during restore and EMI posting.
+- 4H complete. Vitest passed 55 tests across 18 suites. ESLint, strict TypeScript, Prettier, and the production PWA build passed. The two-worker cap remains unchanged. The test timeout is 15 seconds to accommodate slower UI suites under load.
+- Production Chrome checked 12 routes at 375, 768, 1024, 1440, and 1920px in both themes. It found no horizontal page overflow. Keyboard dialog focus, a recurring payment, a savings reservation, an EMI split and reversal, CSV and JSON downloads, report printing, preferences, backup restore and rejection, v2 migration, PWA installability, and offline navigation passed.
+
 ## Phase 3 progress
 
 - 3A complete. Strict TypeScript and 12 focused finance tests passed. The v1 migration preserves existing ledger relationships, opening balances, and empty ledgers. The baseline November totals are unchanged.
@@ -28,7 +40,7 @@ Phase 1 originally used session-only additions and fixed demonstration account s
 
 The dashboard reference image was not supplied. The design follows the written requirements. Phase 2 preserves this dashboard design.
 
-## Verification
+## Phase 1 verification
 
 - ESLint, strict TypeScript, Prettier, the production build, and all six tests passed.
 - Chromium rendered the production dashboard at 320, 390, 430, 768, 1024, 1200, 1440, and 1920 pixels without horizontal page overflow. Both themes were visually reviewed.
@@ -49,4 +61,10 @@ The dashboard reference image was not supplied. The design follows the written r
 - Import and undo require a successful browser snapshot write before Redux changes. Browser data is local to one profile and origin. Installation on physical devices and Safari testing remain unverified.
 - The baseline UI failures were five-second timeouts under parallel load. With two Vitest workers, the same tests passed without changing their timeouts. The worker cap is configured in `frontend/vite.config.ts`.
 - Vite/Rollup emits two existing Zod `@__PURE__` comment-position warnings and removes those comments during bundling. The dependency versions remain unchanged.
-- General budgets, recurring expenses, savings goals, loans, reports, and settings remain placeholders. A possible Phase 4 starts with general budgets and recurring expenses. It requires explicit approval.
+
+## Phase 4 operating limits
+
+- Storage, reminders, exports, and restore run in the current browser. Backup files are unencrypted. Imports still use simulated bank statements. Authentication, cloud storage, actual statement extraction, and scheduled background notifications are future work.
+- A matched loan debit can be reversed and entered again to correct its split. Historical loan openings are fixed after creation. Loan estimate accuracy depends on the correct principal, rate, schedule, and fees. Tracked net worth covers recorded accounts and liabilities.
+- A valid Phase 3 snapshot gains the November budget and category caps without adding actual entries or sample loan debt. Fresh and reset demo datasets also include sample recurring schedules, backed reservations, and an illustrative existing vehicle liability. The November income and expense baseline remains the same.
+- RTK Query and REST integration can reuse the typed commands, calculations, schema validation, stable keys, and source metadata. Database transactions, authentication, concurrency checks, and server-side command validation belong to the next approved phase.
