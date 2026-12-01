@@ -1,9 +1,6 @@
 import { differenceInCalendarDays, parseISO } from "date-fns";
-import {
-  affectsAccount,
-  remainingRefund,
-} from "@/features/financial/calculations";
-import { acceptsNewEventEntries } from "@/features/financial/event-calculations";
+import { affectsAccount, remainingRefund } from "../financial/calculations.js";
+import { acceptsNewEventEntries } from "../financial/event-calculations.js";
 import {
   CONTRIBUTION_CATEGORY,
   UNCATEGORIZED,
@@ -13,12 +10,12 @@ import {
   type Dataset,
   type Transaction,
   type TransactionType,
-} from "@/features/financial/model";
+} from "../financial/model.js";
 import type {
   ExtractedRow,
   Extraction,
   StatementSpec,
-} from "./statement-fixtures";
+} from "./statement-fixtures.js";
 
 export type ReviewRow = ExtractedRow & {
   sourceDate?: string;
@@ -186,7 +183,7 @@ export function sourceIdentity(
   };
 }
 
-export function transferSides(row: ReviewRow) {
+export function transferSides(row: ReviewRow): [string, string] {
   return row.direction === "debit"
     ? [row.accountId, row.counterpartId]
     : [row.counterpartId, row.accountId];

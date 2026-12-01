@@ -1,4 +1,4 @@
-import { nanoid } from "@reduxjs/toolkit";
+import { newFinancialId } from "./helpers.js";
 import {
   accountSchema,
   transactionSchema,
@@ -7,15 +7,15 @@ import {
   type Loan,
   type LoanPayment,
   type Transaction,
-} from "@/features/financial/model";
-import { datasetIssue } from "@/features/financial/integrity";
+} from "../financial/model.js";
+import { datasetIssue } from "../financial/integrity.js";
 import {
   loanLinkFor,
   isAsset,
   paymentRows,
-} from "@/features/financial/planning-integrity";
-import { scheduledLoanDates } from "@/features/financial/planning-calculations";
-import { upsert } from "./helpers";
+} from "../financial/planning-integrity.js";
+import { scheduledLoanDates } from "../financial/planning-calculations.js";
+import { upsert } from "./helpers.js";
 
 export function saveLoan(
   data: Dataset,
@@ -167,7 +167,7 @@ export function recordLoanPayment(
   if ((interest || fee) && !category)
     return "Choose an active expense category for the charges.";
   const payment: LoanPayment = {
-    id: existing?.id ?? nanoid(),
+    id: existing?.id ?? newFinancialId(),
     loanId: loan.id,
     kind: input.kind,
     date: input.date,
@@ -185,10 +185,12 @@ export function recordLoanPayment(
     const previous =
       key === target ? matched : oldRows.get(existing?.[key] ?? "");
     const common = {
-      id: previous?.id ?? nanoid(),
+      id: previous?.id ?? newFinancialId(),
       source: previous?.source ?? "manual",
+      externalId: previous?.externalId,
       statement: previous?.statement,
       editRevision:
+        previous?.source === "statement_import" ||
         previous?.source === "statement"
           ? (previous.editRevision ?? 0) + 1
           : undefined,
@@ -268,6 +270,7 @@ export function reverseLoanPayment(data: Dataset, payment: LoanPayment) {
             ...original,
             updatedAt: new Date().toISOString(),
             editRevision:
+              original.source === "statement_import" ||
               original.source === "statement"
                 ? (row.editRevision ?? 0) + 1
                 : original.editRevision,

@@ -9,3 +9,5 @@ Phase 2 reuses the dashboard panels and violet accents. Transactions uses a desk
 Phase 3 uses event cards and keyboard-operable workspace tabs. Event spending, unpaid vendor commitments, and contribution funding have separate labels. Statement Import uses numbered progress, a Demo Mode label, responsive review cards, and the existing accessible dialogs for corrections, rules, and undo.
 
 Phase 4 retains the dashboard grid and connects its previews to budgets, obligations, goals, and liabilities. Budgets use month navigation with roll-up cards and category drill-down. Recurring Expenses offers a calendar and payment history. Savings and Loans use funding and liability cards with separately labelled projections. Report filters wrap while wide tables scroll inside their panels. The print view retains report dates, active filters, summaries, and tables. Settings previews six backup counts in the confirmation dialog.
+
+Phase 5A–5E keeps the existing browser interface and exposes the authenticated API contract through local Swagger. Authentication screens and API loading and error states belong to Phase 5F.

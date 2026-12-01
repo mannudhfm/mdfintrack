@@ -1,4 +1,4 @@
-import { rupeesToPaise } from "@/features/financial/model";
+import { rupeesToPaise } from "../financial/model.js";
 export const field = (data: FormData, name: string) =>
   String(data.get(name) ?? "").trim();
 export const paise = (data: FormData, name: string) =>
@@ -11,3 +11,8 @@ export function put<T>(rows: T[], record: T, matches: (row: T) => boolean) {
 }
 export const upsert = <T extends { id: string }>(rows: T[], record: T) =>
   put(rows, record, (row) => row.id === record.id);
+
+export const newFinancialId = () =>
+  Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");

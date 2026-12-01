@@ -2,6 +2,8 @@
 
 MD FinTrack is a personal finance tracker for Indian households. Phase 4 adds budgets, recurring payments, savings goals, loans, reports, and data settings to the responsive dashboard, ledger, event workspaces, and demo statement import.
 
+Phase 5A–5E adds the local Express service, PostgreSQL 17, Prisma, authentication, and financial APIs. The frontend continues to use the existing browser demo. See [local development](docs/LOCAL_DEVELOPMENT.md), the [REST API and manual checks](docs/API.md), and the [database schema and ERD](docs/DATABASE_SCHEMA.md).
+
 ## Local development
 
 Use Node.js 22.12 or newer from a supported LTS line and npm. In Windows PowerShell, the `npm.cmd` shim works with the default restrictive execution policy.

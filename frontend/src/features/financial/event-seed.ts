@@ -6,7 +6,7 @@ import {
   type Dataset,
   type EventRecord,
   type MerchantRule,
-} from "./model";
+} from "./model.js";
 
 export const legacyEvent: EventRecord = {
   id: EVENT_ID,

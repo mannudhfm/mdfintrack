@@ -3,15 +3,15 @@ import {
   originalExpense,
   summarizeAccount,
   summarizeLedger,
-} from "@/features/financial/calculations";
-import { datasetIssue } from "@/features/financial/integrity";
+} from "../financial/calculations.js";
+import { datasetIssue } from "../financial/integrity.js";
 import {
   importBatchSchema,
   transactionSchema,
   type Dataset,
   type ImportBatch,
   type Transaction,
-} from "@/features/financial/model";
+} from "../financial/model.js";
 import {
   duplicateStatus,
   rowIssue,
@@ -19,7 +19,7 @@ import {
   specIssue,
   toLedgerTransaction,
   type ImportRequest,
-} from "./import-review";
+} from "./import-review.js";
 
 export type ImportChange = { data: Dataset; message: string };
 const revisionOf = (row: Transaction) => String(row.editRevision ?? 0);

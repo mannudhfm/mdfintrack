@@ -1,0 +1,74 @@
+# Phase 5C–5E REST API
+
+Run the backend locally and open [Swagger](http://127.0.0.1:5000/docs/) or the [OpenAPI document](http://127.0.0.1:5000/api/v1/openapi.json). The generated specification describes 89 operations across 68 paths, including methods, parameters, and input schemas. Both documentation endpoints are served in loopback development.
+
+## Endpoint inventory
+
+Paths below use the `/api/v1` prefix. Braces indicate path parameters.
+
+| Module                | Operations                                                                                                                                                                                                                                              |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Infrastructure        | `GET /health`, `GET /ready`, `GET /openapi.json`                                                                                                                                                                                                        |
+| Authentication        | `GET /auth/csrf`, `POST /auth/register`, `POST /auth/login`, `GET /auth/me`, `POST /auth/logout`, `POST /auth/change-password`, `GET /auth/sessions`, `DELETE /auth/sessions/{id}`                                                                      |
+| Workspace             | `GET /workspace`                                                                                                                                                                                                                                        |
+| Accounts              | `GET`, `POST /accounts`, `GET`, `PATCH /accounts/{id}`, `GET /accounts/{id}/transactions`                                                                                                                                                               |
+| Categories            | `GET`, `POST /categories`, `GET`, `PATCH /categories/{id}`, `POST /categories/{id}/subcategories`, `PATCH /categories/{id}/subcategories/{subId}`                                                                                                       |
+| Ledger                | `GET`, `POST /transactions`, `GET`, `PATCH`, `DELETE /transactions/{id}`, `POST /transactions/{id}/duplicate`, `POST /transactions/bulk/delete`, `POST /transactions/bulk/category`, `POST /transfers`, `POST /refunds`, `POST /credit-card-repayments` |
+| Dashboard and reports | `GET /dashboard`, `GET /reports/monthly-expenses`, `GET /reports`, `GET /reports/export`                                                                                                                                                                |
+| Events                | `GET`, `POST /events`, `GET`, `PATCH /events/{id}`, `POST /events/{id}/allocations`, `PATCH /events/{id}/allocations/{allocationId}`, `POST /events/{id}/expenses`, `PATCH /events/{id}/transactions/{transactionId}`                                   |
+| Vendors               | `GET`, `POST /events/{id}/vendors`, `PATCH /events/{id}/vendors/{vendorId}`, `POST /events/{id}/vendors/{vendorId}/payments`, `POST /events/{id}/vendors/{vendorId}/refunds`                                                                            |
+| Contributions         | `GET`, `POST /events/{id}/contributions`, `PATCH /events/{id}/contributions/{contributionId}`, `POST /events/{id}/contributions/{contributionId}/receipts`                                                                                              |
+| Statement import      | `GET /imports`, `GET /imports/{id}`, `POST /imports/review`, `POST /imports/confirm`, `POST /imports/{id}/undo`                                                                                                                                         |
+| Merchant rules        | `GET`, `POST /merchant-rules`, `PATCH`, `DELETE /merchant-rules/{id}`                                                                                                                                                                                   |
+| Budgets               | `GET`, `POST /budgets`, `GET /budgets/history`, `DELETE /budgets/{month}`, `POST /budgets/{month}/allocations`, `PATCH`, `DELETE /budgets/{month}/allocations/{id}`, `POST /budgets/{month}/copy`                                                       |
+| Recurring             | `GET`, `POST /recurring`, `PATCH /recurring/{id}`, `POST /recurring/{id}/occurrences/{scheduled}`                                                                                                                                                       |
+| Savings               | `GET`, `POST /savings`, `PATCH /savings/{id}`, `GET`, `POST /savings/{id}/allocations`                                                                                                                                                                  |
+| Loans                 | `GET`, `POST /loans`, `GET`, `PATCH /loans/{id}`, `POST /loans/{id}/payments`, `PATCH /loans/{id}/payments/{paymentId}`, `POST /loans/{id}/payments/{paymentId}/reverse`                                                                                |
+| Settings              | `GET`, `PATCH /settings`                                                                                                                                                                                                                                |
+
+## Request and accounting rules
+
+- Keep the session cookie and send the exact configured `Origin` and `X-CSRF-Token` on writes, including registration and login. Use the new token returned after registration, login or password change. Refresh an expired token with `GET /auth/csrf`.
+- Financial JSON reads return `{ revision, data }` with a quoted workspace revision in `ETag`. Financial writes require that revision in `If-Match` and a unique 8–128 character `Idempotency-Key`. Retrying the same route, parameters, and validated input with the same key returns the recorded result with `Idempotency-Replayed: true`, even after the workspace advances. Changing the input while reusing the key returns HTTP 409. A new write with an old revision returns 412. Refresh before using a new key.
+- The session determines the owner workspace. Send resource identifiers in the route or body supplied by its schema. Workspace-local identifiers may repeat in other workspaces. An out-of-scope resource lookup returns 404.
+- Supply integer paise and ISO calendar dates such as `2026-11-27`. Report CSV uses INR with a currency label. Money comes from PostgreSQL postings and account openings. Refunds reduce expenses in their posting period. Transfers, funded goal transfers, and loan principal payments move positions. Only posted interest and fees count as loan expenses. Vendor commitments, contributions promised, recurring expectations, and reservations have their own planned or reserved amounts.
+- The transaction list and account histories support database filtering and pagination. Summaries and reference validation currently load the workspace dataset in a consistent database transaction. Each mutation uses the same PostgreSQL workspace lock and commits the records, financial revision, audit entry, and idempotency result together.
+- The statement review endpoint uses synthetic fixtures and is read-only apart from normal session activity. Confirmation reruns duplicate checks with the current ledger, rules, and explicit selections. Select or categorize unmatched rows before confirmation. Safe undo preserves historical receipts and blocks batches with edited or dependent transactions.
+
+## Manual local smoke test
+
+Start the existing database and backend as described in [local development](LOCAL_DEVELOPMENT.md). The defaults below assume the configured loopback origin. The commands create a fictional test workspace only.
+
+```powershell
+$origin = 'http://127.0.0.1:5000'
+$api = "$origin/api/v1"
+$bootstrap = Invoke-RestMethod "$api/auth/csrf" -SessionVariable browser
+$password = 'Fictional Finance Passphrase 9143'
+$email = "manual-$([guid]::NewGuid())@example.test"
+$auth = Invoke-RestMethod "$api/auth/register" -Method Post -WebSession $browser -ContentType 'application/json' -Headers @{
+  Origin = $origin
+  'X-CSRF-Token' = $bootstrap.csrfToken
+} -Body (@{ name = 'Manual Demo'; email = $email; password = $password; confirmPassword = $password } | ConvertTo-Json)
+$workspace = Invoke-RestMethod "$api/workspace" -WebSession $browser
+$headers = @{
+  Origin = $origin
+  'X-CSRF-Token' = $auth.csrfToken
+  'If-Match' = [string]$workspace.revision
+  'Idempotency-Key' = [guid]::NewGuid().ToString()
+}
+$account = @{
+  id = 'demo-bank'; name = 'Demo Bank'; type = 'bank'; institution = 'Fixture Bank'
+  openingBalance = 100000; openingDate = '2026-11-01'; lastFour = ''
+  color = '#a48bfc'; icon = 'bank'; notes = ''; archived = $false
+} | ConvertTo-Json
+$saved = Invoke-RestMethod "$api/accounts" -Method Post -WebSession $browser -ContentType 'application/json' -Headers $headers -Body $account
+Invoke-RestMethod "$api/accounts" -WebSession $browser
+Invoke-RestMethod "$api/dashboard?month=2026-11" -WebSession $browser
+```
+
+1. Repeat the account POST with the same headers and body. Expect the same receipt and a single account. Change the key alone and expect 412. For subsequent writes update the workspace revision and use a new key.
+2. In the same cookie session, post a demo expense with `category-food-groceries` and a partial refund with its original transaction ID. Inspect the monthly reports and account history. Trying to delete the original before the refund is resolved returns 422.
+3. Create an event, vendor and contribution. Post a vendor payment and contribution receipt. Compare event actuals with the regular monthly budget. Use the respective Swagger input schemas for budgets, recurring schedules, goal allocations and loan postings.
+4. Post an import review with account `demo-bank`, type `bank`, institution `HDFC Bank`, period `2026-11`, and fixture `everyday`. Confirm selected rows with valid categories, review the import receipt, submit the same import with a fresh key to inspect duplicate handling, then undo using the batch ID.
+5. Read a filtered report and download `/reports/export` with the same query. Update settings, then read them again. A second session registered with a different fictional email sees an empty ledger and its own settings.
+6. Read `/auth/sessions` and post to `/auth/logout` with the active CSRF token. The same cookie jar now gets HTTP 401 from `/auth/me`. Refresh CSRF before testing login again.

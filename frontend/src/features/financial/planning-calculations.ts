@@ -13,15 +13,15 @@ import {
   originalExpense,
   summarizeAccount,
   withinRange,
-} from "./calculations";
-import { isAsset, occurrenceKey } from "./planning-integrity";
+} from "./calculations.js";
+import { isAsset, occurrenceKey } from "./planning-integrity.js";
 import type {
   Dataset,
   DateRange,
   Loan,
   RecurringItem,
   RecurringOccurrence,
-} from "./model";
+} from "./model.js";
 
 export type BudgetStatus =
   | "No budget defined"

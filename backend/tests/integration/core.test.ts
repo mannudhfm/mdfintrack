@@ -1,0 +1,177 @@
+import { randomUUID } from "node:crypto";
+import { afterAll, beforeAll, it, expect } from "vitest";
+import { createApiFixture } from "../support/api.js";
+import { api, asset, expense, write } from "../support/finance.js";
+
+const suite = createApiFixture();
+beforeAll(suite.verify);
+afterAll(suite.close);
+
+it("persists a workspace ledger, excludes transfers, and filters transaction pages in PostgreSQL", async () => {
+  const member = await suite.register();
+  await write(member, "post", "/accounts", asset("cash"), 0).expect(201);
+  await write(member, "post", "/accounts", asset("savings"), 1).expect(201);
+  await write(
+    member,
+    "post",
+    "/transactions",
+    {
+      id: "salary",
+      type: "income",
+      accountId: "cash",
+      categoryId: "income-salary",
+      amountInPaise: 8500000,
+      date: "2026-11-01",
+      merchant: "Salary",
+    },
+    2,
+  ).expect(201);
+  await write(
+    member,
+    "post",
+    "/transactions",
+    expense("food", 3850000),
+    3,
+  ).expect(201);
+  await write(
+    member,
+    "post",
+    "/transfers",
+    {
+      id: "saved",
+      accountId: "cash",
+      destinationAccountId: "savings",
+      amountInPaise: 1000000,
+      date: "2026-11-10",
+    },
+    4,
+  ).expect(201);
+  const report = await member.agent
+    .get(api + "/dashboard?month=2026-11")
+    .expect(200);
+  expect(report.body.data.summary).toMatchObject({
+    income: 8500000,
+    regular: 3850000,
+    expenses: 3850000,
+    surplus: 4650000,
+  });
+  const history = await member.agent
+    .get(api + "/accounts/savings/transactions?pageSize=1&sort=amount")
+    .expect(200);
+  expect(history.body.data.items.map(({ id }: { id: string }) => id)).toEqual([
+    "saved",
+  ]);
+  const search = await member.agent
+    .get(
+      api +
+        "/transactions?search=grocer&category=category-food-groceries&pageSize=1",
+    )
+    .expect(200);
+  expect(search.body.data.pagination).toMatchObject({ total: 1, pageSize: 1 });
+  expect(search.body.data.items[0].id).toBe("food");
+  const monthly = await member.agent
+    .get(api + "/reports/monthly-expenses?from=2026-11-01&to=2026-11-15")
+    .expect(200);
+  expect(monthly.body.data.totals.expenses).toBe(3850000);
+  await write(
+    member,
+    "patch",
+    "/accounts/cash",
+    { openingBalance: 999 },
+    5,
+  ).expect(422);
+}, 20000);
+
+it("replays a committed mutation, rejects changed payload and stale writes, and isolates nested resources", async () => {
+  const owner = await suite.register(),
+    other = await suite.register(),
+    key = randomUUID();
+  const first = await write(
+    owner,
+    "post",
+    "/accounts",
+    asset("private-wallet"),
+    0,
+    key,
+  ).expect(201);
+  const replay = await write(
+    owner,
+    "post",
+    "/accounts",
+    asset("private-wallet"),
+    0,
+    key,
+  ).expect(201);
+  expect(replay.headers["idempotency-replayed"]).toBe("true");
+  expect(replay.body).toEqual(first.body);
+  await write(owner, "post", "/accounts", asset("different"), 0, key).expect(
+    409,
+  );
+  await write(
+    owner,
+    "patch",
+    "/accounts/private-wallet",
+    { name: "Stale" },
+    0,
+  ).expect(412);
+  await other.agent
+    .get(api + "/accounts/private-wallet/transactions")
+    .expect(404);
+  await write(
+    other,
+    "post",
+    "/transactions",
+    expense("cross", 2000, "private-wallet"),
+    0,
+  ).expect(422);
+  await write(
+    other,
+    "patch",
+    "/accounts/private-wallet",
+    { name: "Other" },
+    0,
+  ).expect(404);
+  expect((await owner.agent.get(api + "/workspace")).body.revision).toBe(1);
+}, 20000);
+
+it("prevents concurrent over-refunds and protects grouped refund deletion", async () => {
+  const member = await suite.register();
+  await write(member, "post", "/accounts", asset("cash"), 0).expect(201);
+  await write(
+    member,
+    "post",
+    "/transactions",
+    expense("original", 10000),
+    1,
+  ).expect(201);
+  const refund = (id: string) => ({
+    id,
+    accountId: "cash",
+    amountInPaise: 8000,
+    date: "2026-12-01",
+    originalTransactionId: "original",
+    merchant: "Return",
+  });
+  const [a, b] = await Promise.all([
+    write(member, "post", "/refunds", refund("first"), 2),
+    write(member, "post", "/refunds", refund("second"), 2),
+  ]);
+  expect([a.status, b.status].sort()).toEqual([201, 412]);
+  await write(member, "post", "/refunds", refund("excess"), 3).expect(422);
+  await write(member, "delete", "/transactions/original", {}, 3).expect(422);
+  const result = await member.agent
+    .get(api + "/transactions?type=refund")
+    .expect(200);
+  expect(result.body.data.items).toHaveLength(1);
+  const id = result.body.data.items[0].id;
+  await write(
+    member,
+    "post",
+    "/transactions/bulk/delete",
+    { ids: ["original", id] },
+    3,
+  ).expect(200);
+  expect(
+    (await member.agent.get(api + "/transactions")).body.data.pagination.total,
+  ).toBe(0);
+}, 20000);

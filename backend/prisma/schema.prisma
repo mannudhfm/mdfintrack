@@ -1,0 +1,744 @@
+// PostgreSQL checks, partial indexes, and deferred triggers live in the SQL migration.
+generator client {
+  provider            = "prisma-client"
+  output              = "../src/generated/prisma"
+  previewFeatures     = ["partialIndexes"]
+  importFileExtension = "js"
+  moduleFormat        = "esm"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model Account {
+  workspace_id                                                                       String                @db.Uuid
+  id                                                                                 String                @db.VarChar(160)
+  name                                                                               String                @db.VarChar(80)
+  kind                                                                               String
+  institution                                                                        String                @default("") @db.VarChar(80)
+  opening_balance                                                                    BigInt
+  opening_date                                                                       DateTime              @db.Date
+  last_four                                                                          String                @default("") @db.VarChar(4)
+  color                                                                              String                @default("#a48bfc") @db.VarChar(7)
+  icon                                                                               String                @default("wallet") @db.VarChar(40)
+  notes                                                                              String                @default("") @db.VarChar(500)
+  archived                                                                           Boolean               @default(false)
+  credit_limit                                                                       BigInt?
+  billing_day                                                                        Int?
+  due_day                                                                            Int?
+  version                                                                            Int                   @default(0)
+  created_at                                                                         DateTime              @default(now()) @db.Timestamptz(6)
+  updated_at                                                                         DateTime              @default(now()) @db.Timestamptz(6)
+  workspace                                                                          Workspace             @relation(fields: [workspace_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  import_batch                                                                       ImportBatch[]
+  ledger_transaction_ledger_transaction_workspace_id_account_idToaccount             LedgerTransaction[]   @relation("ledger_transaction_workspace_id_account_idToaccount")
+  ledger_transaction_ledger_transaction_workspace_id_destination_account_idToaccount LedgerTransaction[]   @relation("ledger_transaction_workspace_id_destination_account_idToaccount")
+  loan_loan_workspace_id_account_idToaccount                                         Loan[]                @relation("loan_workspace_id_account_idToaccount")
+  loan_loan_workspace_id_liability_id_liability_kindToaccount                        Loan[]                @relation("loan_workspace_id_liability_id_liability_kindToaccount")
+  merchant_rule                                                                      MerchantRule[]
+  recurring_item                                                                     RecurringItem[]
+  savings_allocation                                                                 SavingsAllocation[]
+  savings_goal                                                                       SavingsGoal[]
+  workspace_preference                                                               WorkspacePreference[]
+
+  @@id([workspace_id, id])
+  @@unique([workspace_id, id, kind])
+  @@map("account")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model AppUser {
+  id                  String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name                String           @db.VarChar(80)
+  email               String           @unique @db.VarChar(254)
+  password_hash       String
+  created_at          DateTime         @default(now()) @db.Timestamptz(6)
+  password_changed_at DateTime         @default(now()) @db.Timestamptz(6)
+  audit_log           AuditLog[]
+  session             Session[]
+  user_preference     UserPreference?
+  workspace_member    WorkspaceMember?
+
+  @@map("app_user")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model AuditLog {
+  id           String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  workspace_id String?    @db.Uuid
+  actor_id     String?    @db.Uuid
+  action       String     @db.VarChar(100)
+  entity_type  String?    @db.VarChar(100)
+  entity_id    String?    @db.VarChar(160)
+  request_id   String     @db.Uuid
+  recorded_at  DateTime   @default(now()) @db.Timestamptz(6)
+  metadata     Json       @default("{}")
+  app_user     AppUser?   @relation(fields: [actor_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  workspace    Workspace? @relation(fields: [workspace_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([actor_id, recorded_at(sort: Desc)], map: "audit_actor_date_idx")
+  @@index([workspace_id, recorded_at(sort: Desc)], map: "audit_workspace_date_idx")
+  @@map("audit_log")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+/// This model contains an expression index which requires additional setup for migrations. Visit https://pris.ly/d/expression-indexes for more info.
+model Category {
+  workspace_id                                                                       String              @db.Uuid
+  id                                                                                 String              @db.VarChar(160)
+  name                                                                               String              @db.VarChar(80)
+  kind                                                                               String
+  description                                                                        String              @default("") @db.VarChar(500)
+  color                                                                              String              @default("#a48bfc") @db.VarChar(7)
+  icon                                                                               String              @default("tag") @db.VarChar(40)
+  archived                                                                           Boolean             @default(false)
+  version                                                                            Int                 @default(0)
+  created_at                                                                         DateTime            @default(now()) @db.Timestamptz(6)
+  updated_at                                                                         DateTime            @default(now()) @db.Timestamptz(6)
+  workspace                                                                          Workspace           @relation(fields: [workspace_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  category_budget_category_budget_workspace_id_category_id_category_kindTocategory   CategoryBudget[]    @relation("category_budget_workspace_id_category_id_category_kindTocategory")
+  category_budget_category_budget_workspace_id_category_idTocategory                 CategoryBudget[]    @relation("category_budget_workspace_id_category_idTocategory")
+  event_allocation_event_allocation_workspace_id_category_id_category_kindTocategory EventAllocation[]   @relation("event_allocation_workspace_id_category_id_category_kindTocategory")
+  event_allocation_event_allocation_workspace_id_category_idTocategory               EventAllocation[]   @relation("event_allocation_workspace_id_category_idTocategory")
+  ledger_transaction_ledger_transaction_workspace_id_category_idTocategory           LedgerTransaction[] @relation("ledger_transaction_workspace_id_category_idTocategory")
+  ledger_transaction_ledger_transaction_workspace_id_category_id_kindTocategory      LedgerTransaction[] @relation("ledger_transaction_workspace_id_category_id_kindTocategory")
+  merchant_rule_merchant_rule_workspace_id_category_id_category_kindTocategory       MerchantRule[]      @relation("merchant_rule_workspace_id_category_id_category_kindTocategory")
+  merchant_rule_merchant_rule_workspace_id_category_idTocategory                     MerchantRule[]      @relation("merchant_rule_workspace_id_category_idTocategory")
+  recurring_item_recurring_item_workspace_id_category_id_category_kindTocategory     RecurringItem[]     @relation("recurring_item_workspace_id_category_id_category_kindTocategory")
+  recurring_item_recurring_item_workspace_id_category_idTocategory                   RecurringItem[]     @relation("recurring_item_workspace_id_category_idTocategory")
+  subcategory                                                                        Subcategory[]
+  vendor                                                                             Vendor[]
+
+  @@id([workspace_id, id])
+  @@unique([workspace_id, id, kind])
+  @@map("category")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model CategoryBudget {
+  workspace_id                                                              String        @db.Uuid
+  id                                                                        String        @db.VarChar(160)
+  month                                                                     DateTime      @db.Date
+  category_id                                                               String        @db.VarChar(160)
+  subcategory_id                                                            String?       @db.VarChar(160)
+  category_kind                                                             String        @default("expense")
+  amount                                                                    BigInt
+  version                                                                   Int           @default(0)
+  created_at                                                                DateTime      @default(now()) @db.Timestamptz(6)
+  updated_at                                                                DateTime      @default(now()) @db.Timestamptz(6)
+  category_category_budget_workspace_id_category_id_category_kindTocategory Category      @relation("category_budget_workspace_id_category_id_category_kindTocategory", fields: [workspace_id, category_id, category_kind], references: [workspace_id, id, kind], onDelete: NoAction, onUpdate: NoAction)
+  category_category_budget_workspace_id_category_idTocategory               Category      @relation("category_budget_workspace_id_category_idTocategory", fields: [workspace_id, category_id], references: [workspace_id, id], onDelete: NoAction, onUpdate: NoAction)
+  subcategory                                                               Subcategory?  @relation(fields: [workspace_id, category_id, subcategory_id], references: [workspace_id, category_id, id], onDelete: NoAction, onUpdate: NoAction)
+  workspace                                                                 Workspace     @relation(fields: [workspace_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  monthly_budget                                                            MonthlyBudget @relation(fields: [workspace_id, month], references: [workspace_id, month], onDelete: NoAction, onUpdate: NoAction)
+
+  @@id([workspace_id, id])
+  @@unique([workspace_id, month, category_id, subcategory_id])
+  @@map("category_budget")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model Contribution {
+  workspace_id       String              @db.Uuid
+  id                 String              @db.VarChar(160)
+  event_id           String              @db.VarChar(160)
+  name               String              @db.VarChar(80)
+  promised           BigInt
+  notes              String              @default("") @db.VarChar(500)
+  cancelled          Boolean             @default(false)
+  version            Int                 @default(0)
+  created_at         DateTime            @default(now()) @db.Timestamptz(6)
+  updated_at         DateTime            @default(now()) @db.Timestamptz(6)
+  event              Event               @relation(fields: [workspace_id, event_id], references: [workspace_id, id], onDelete: NoAction, onUpdate: NoAction)
+  workspace          Workspace           @relation(fields: [workspace_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  ledger_transaction LedgerTransaction[]
+
+  @@id([workspace_id, id])
+  @@unique([workspace_id, event_id, id])
+  @@index([workspace_id, event_id], map: "contribution_event_idx")
+  @@map("contribution")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model Event {
+  workspace_id       String              @db.Uuid
+  id                 String              @db.VarChar(160)
+  name               String              @db.VarChar(80)
+  kind               String
+  status             String
+  description        String              @default("") @db.VarChar(500)
+  notes              String              @default("") @db.VarChar(500)
+  location           String              @default("") @db.VarChar(120)
+  color              String              @default("#a48bfc") @db.VarChar(7)
+  icon               String              @default("tag") @db.VarChar(40)
+  start_date         DateTime            @db.Date
+  end_date           DateTime            @db.Date
+  budget             BigInt?
+  archived           Boolean             @default(false)
+  version            Int                 @default(0)
+  created_at         DateTime            @default(now()) @db.Timestamptz(6)
+  updated_at         DateTime            @default(now()) @db.Timestamptz(6)
+  contribution       Contribution[]
+  workspace          Workspace           @relation(fields: [workspace_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  event_allocation   EventAllocation[]
+  ledger_transaction LedgerTransaction[]
+  vendor             Vendor[]
+
+  @@id([workspace_id, id])
+  @@map("event")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+/// This model contains an expression index which requires additional setup for migrations. Visit https://pris.ly/d/expression-indexes for more info.
+model EventAllocation {
+  workspace_id                                                               String              @db.Uuid
+  id                                                                         String              @db.VarChar(160)
+  event_id                                                                   String              @db.VarChar(160)
+  label                                                                      String              @db.VarChar(80)
+  category_id                                                                String?             @db.VarChar(160)
+  subcategory_id                                                             String?             @db.VarChar(160)
+  category_kind                                                              String              @default("expense")
+  amount                                                                     BigInt
+  archived                                                                   Boolean             @default(false)
+  version                                                                    Int                 @default(0)
+  created_at                                                                 DateTime            @default(now()) @db.Timestamptz(6)
+  updated_at                                                                 DateTime            @default(now()) @db.Timestamptz(6)
+  category_event_allocation_workspace_id_category_id_category_kindTocategory Category?           @relation("event_allocation_workspace_id_category_id_category_kindTocategory", fields: [workspace_id, category_id, category_kind], references: [workspace_id, id, kind], onDelete: NoAction, onUpdate: NoAction)
+  category_event_allocation_workspace_id_category_idTocategory               Category?           @relation("event_allocation_workspace_id_category_idTocategory", fields: [workspace_id, category_id], references: [workspace_id, id], onDelete: NoAction, onUpdate: NoAction)
+  subcategory                                                                Subcategory?        @relation(fields: [workspace_id, category_id, subcategory_id], references: [workspace_id, category_id, id], onDelete: NoAction, onUpdate: NoAction)
+  event                                                                      Event               @relation(fields: [workspace_id, event_id], references: [workspace_id, id], onDelete: NoAction, onUpdate: NoAction)
+  workspace                                                                  Workspace           @relation(fields: [workspace_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  ledger_transaction                                                         LedgerTransaction[]
+
+  @@id([workspace_id, id])
+  @@unique([workspace_id, event_id, id])
+  @@unique([workspace_id, event_id, category_id, subcategory_id], map: "event_category_allocation_idx", where: raw("((NOT archived) AND (category_id IS NOT NULL))"))
+  @@map("event_allocation")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model IdempotencyRecord {
+  workspace_id String    @db.Uuid
+  operation    String    @db.VarChar(100)
+  key          String    @db.VarChar(128)
+  fingerprint  Bytes
+  status       Int
+  result       Json
+  created_at   DateTime  @default(now()) @db.Timestamptz(6)
+  workspace    Workspace @relation(fields: [workspace_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@id([workspace_id, operation, key])
+  @@map("idempotency_record")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model ImportBatch {
+  workspace_id       String      @db.Uuid
+  id                 String      @db.VarChar(160)
+  name               String      @db.VarChar(80)
+  statement_key      String      @db.VarChar(160)
+  institution        String      @db.VarChar(80)
+  account_id         String      @db.VarChar(160)
+  period             DateTime    @db.Date
+  statement_type     String
+  imported_at        DateTime    @default(now()) @db.Timestamptz(6)
+  undone_at          DateTime?   @db.Timestamptz(6)
+  extracted          Int
+  skipped_duplicates Int
+  version            Int         @default(0)
+  created_at         DateTime    @default(now()) @db.Timestamptz(6)
+  updated_at         DateTime    @default(now()) @db.Timestamptz(6)
+  account            Account     @relation(fields: [workspace_id, account_id], references: [workspace_id, id], onDelete: NoAction, onUpdate: NoAction)
+  workspace          Workspace   @relation(fields: [workspace_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  import_row         ImportRow[]
+
+  @@id([workspace_id, id])
+  @@index([workspace_id, account_id, period(sort: Desc)], map: "import_account_period_idx")
+  @@map("import_batch")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model ImportRow {
+  workspace_id              String             @db.Uuid
+  id                        String             @db.VarChar(160)
+  batch_id                  String             @db.VarChar(160)
+  historical_transaction_id String             @db.VarChar(160)
+  transaction_id            String?            @db.VarChar(160)
+  source_row_id             String             @db.VarChar(160)
+  source_reference          String?            @db.VarChar(160)
+  source_description        String             @default("") @db.VarChar(500)
+  original_date             DateTime?          @db.Date
+  direction                 String
+  fingerprint               String             @db.VarChar(1000)
+  identity_key              String             @db.VarChar(800)
+  identity_hash             Bytes
+  reference_key             String?            @db.VarChar(800)
+  reference_hash            Bytes?
+  transaction_revision      Int
+  import_batch              ImportBatch        @relation(fields: [workspace_id, batch_id], references: [workspace_id, id], onDelete: NoAction, onUpdate: NoAction)
+  workspace                 Workspace          @relation(fields: [workspace_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  ledger_transaction        LedgerTransaction? @relation(fields: [workspace_id, transaction_id], references: [workspace_id, id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@id([workspace_id, id])
+  @@unique([workspace_id, identity_hash], map: "import_active_identity_idx", where: raw("(transaction_id IS NOT NULL)"))
+  @@unique([workspace_id, reference_hash], map: "import_active_reference_idx", where: raw("((transaction_id IS NOT NULL) AND (reference_hash IS NOT NULL))"))
+  @@unique([workspace_id, batch_id, source_row_id])
+  @@unique([workspace_id, transaction_id])
+  @@map("import_row")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model LedgerTransaction {
+  workspace_id                                                            String                @db.Uuid
+  id                                                                      String                @db.VarChar(160)
+  kind                                                                    String
+  amount_in_paise                                                         BigInt
+  posting_date                                                            DateTime              @db.Date
+  account_id                                                              String                @db.VarChar(160)
+  destination_account_id                                                  String?               @db.VarChar(160)
+  original_transaction_id                                                 String?               @db.VarChar(160)
+  original_kind                                                           String                @default("expense")
+  category_id                                                             String?               @db.VarChar(160)
+  subcategory_id                                                          String?               @db.VarChar(160)
+  event_id                                                                String?               @db.VarChar(160)
+  vendor_id                                                               String?               @db.VarChar(160)
+  allocation_id                                                           String?               @db.VarChar(160)
+  contribution_id                                                         String?               @db.VarChar(160)
+  classification                                                          String?
+  merchant                                                                String                @db.VarChar(80)
+  description                                                             String                @default("") @db.VarChar(500)
+  notes                                                                   String                @default("") @db.VarChar(500)
+  payment_method                                                          String
+  source                                                                  String                @default("manual")
+  external_id                                                             String?               @db.VarChar(160)
+  edit_revision                                                           Int                   @default(0)
+  version                                                                 Int                   @default(0)
+  created_at                                                              DateTime              @default(now()) @db.Timestamptz(6)
+  updated_at                                                              DateTime              @default(now()) @db.Timestamptz(6)
+  import_row                                                              ImportRow?
+  account_ledger_transaction_workspace_id_account_idToaccount             Account               @relation("ledger_transaction_workspace_id_account_idToaccount", fields: [workspace_id, account_id], references: [workspace_id, id], onDelete: NoAction, onUpdate: NoAction)
+  category_ledger_transaction_workspace_id_category_idTocategory          Category?             @relation("ledger_transaction_workspace_id_category_idTocategory", fields: [workspace_id, category_id], references: [workspace_id, id], onDelete: NoAction, onUpdate: NoAction)
+  category_ledger_transaction_workspace_id_category_id_kindTocategory     Category?             @relation("ledger_transaction_workspace_id_category_id_kindTocategory", fields: [workspace_id, category_id, kind], references: [workspace_id, id, kind], onDelete: NoAction, onUpdate: NoAction)
+  subcategory                                                             Subcategory?          @relation(fields: [workspace_id, category_id, subcategory_id], references: [workspace_id, category_id, id], onDelete: NoAction, onUpdate: NoAction)
+  account_ledger_transaction_workspace_id_destination_account_idToaccount Account?              @relation("ledger_transaction_workspace_id_destination_account_idToaccount", fields: [workspace_id, destination_account_id], references: [workspace_id, id], onDelete: NoAction, onUpdate: NoAction)
+  event_allocation                                                        EventAllocation?      @relation(fields: [workspace_id, event_id, allocation_id], references: [workspace_id, event_id, id], onDelete: NoAction, onUpdate: NoAction)
+  contribution                                                            Contribution?         @relation(fields: [workspace_id, event_id, contribution_id], references: [workspace_id, event_id, id], onDelete: NoAction, onUpdate: NoAction)
+  event                                                                   Event?                @relation(fields: [workspace_id, event_id], references: [workspace_id, id], onDelete: NoAction, onUpdate: NoAction)
+  vendor                                                                  Vendor?               @relation(fields: [workspace_id, event_id, vendor_id], references: [workspace_id, event_id, id], onDelete: NoAction, onUpdate: NoAction)
+  workspace                                                               Workspace             @relation(fields: [workspace_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  ledger_transaction                                                      LedgerTransaction?    @relation("ledger_transactionToledger_transaction", fields: [workspace_id, original_transaction_id, original_kind], references: [workspace_id, id, kind], onDelete: NoAction, onUpdate: NoAction)
+  other_ledger_transaction                                                LedgerTransaction[]   @relation("ledger_transactionToledger_transaction")
+  loan_payment_leg                                                        LoanPaymentLeg[]
+  recurring_occurrence                                                    RecurringOccurrence[]
+  savings_allocation                                                      SavingsAllocation[]
+
+  @@id([workspace_id, id])
+  @@unique([workspace_id, account_id, external_id], map: "ledger_external_id_idx", where: raw("((source = 'statement'::text) AND (external_id IS NOT NULL))"))
+  @@unique([workspace_id, id, kind])
+  @@unique([workspace_id, id, posting_date, kind])
+  @@index([workspace_id, account_id, posting_date(sort: Desc), id(sort: Desc)], map: "ledger_account_idx")
+  @@index([workspace_id, category_id, posting_date(sort: Desc), id(sort: Desc)], map: "ledger_category_idx", where: raw("(category_id IS NOT NULL)"))
+  @@index([workspace_id, posting_date(sort: Desc), id(sort: Desc)], map: "ledger_date_idx")
+  @@index([workspace_id, destination_account_id, posting_date(sort: Desc), id(sort: Desc)], map: "ledger_destination_idx", where: raw("(destination_account_id IS NOT NULL)"))
+  @@index([workspace_id, event_id, posting_date(sort: Desc), id(sort: Desc)], map: "ledger_event_idx", where: raw("(event_id IS NOT NULL)"))
+  @@index([workspace_id, original_transaction_id], map: "ledger_refund_idx", where: raw("(original_transaction_id IS NOT NULL)"))
+  @@map("ledger_transaction")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model Loan {
+  workspace_id                                                   String        @db.Uuid
+  id                                                             String        @db.VarChar(160)
+  name                                                           String        @db.VarChar(80)
+  kind                                                           String
+  lender                                                         String        @db.VarChar(80)
+  principal                                                      BigInt
+  liability_id                                                   String        @db.VarChar(160)
+  liability_kind                                                 String        @default("loan")
+  annual_bps                                                     Int
+  rate_type                                                      String
+  start_date                                                     DateTime      @db.Date
+  months                                                         Int
+  emi                                                            BigInt
+  first_due                                                      DateTime      @db.Date
+  account_id                                                     String        @db.VarChar(160)
+  processing_fee                                                 BigInt        @default(0)
+  notes                                                          String        @default("") @db.VarChar(500)
+  status                                                         String
+  version                                                        Int           @default(0)
+  created_at                                                     DateTime      @default(now()) @db.Timestamptz(6)
+  updated_at                                                     DateTime      @default(now()) @db.Timestamptz(6)
+  account_loan_workspace_id_account_idToaccount                  Account       @relation("loan_workspace_id_account_idToaccount", fields: [workspace_id, account_id], references: [workspace_id, id], onDelete: NoAction, onUpdate: NoAction)
+  workspace                                                      Workspace     @relation(fields: [workspace_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  account_loan_workspace_id_liability_id_liability_kindToaccount Account       @relation("loan_workspace_id_liability_id_liability_kindToaccount", fields: [workspace_id, liability_id, liability_kind], references: [workspace_id, id, kind], onDelete: NoAction, onUpdate: NoAction)
+  loan_payment                                                   LoanPayment[]
+
+  @@id([workspace_id, id])
+  @@unique([workspace_id, liability_id])
+  @@map("loan")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model LoanPayment {
+  workspace_id     String           @db.Uuid
+  id               String           @db.VarChar(160)
+  loan_id          String           @db.VarChar(160)
+  posting_date     DateTime         @db.Date
+  due_date         DateTime?        @db.Date
+  kind             String
+  matched_expense  Json?
+  version          Int              @default(0)
+  created_at       DateTime         @default(now()) @db.Timestamptz(6)
+  updated_at       DateTime         @default(now()) @db.Timestamptz(6)
+  workspace        Workspace        @relation(fields: [workspace_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  loan             Loan             @relation(fields: [workspace_id, loan_id], references: [workspace_id, id], onDelete: NoAction, onUpdate: NoAction)
+  loan_payment_leg LoanPaymentLeg[]
+
+  @@id([workspace_id, id])
+  @@unique([workspace_id, id, posting_date])
+  @@unique([workspace_id, loan_id, due_date])
+  @@index([workspace_id, loan_id, posting_date], map: "loan_payment_date_idx")
+  @@map("loan_payment")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model LoanPaymentLeg {
+  workspace_id       String            @db.Uuid
+  payment_id         String            @db.VarChar(160)
+  transaction_id     String            @db.VarChar(160)
+  posting_date       DateTime          @db.Date
+  kind               String
+  transaction_kind   String
+  workspace          Workspace         @relation(fields: [workspace_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  loan_payment       LoanPayment       @relation(fields: [workspace_id, payment_id, posting_date], references: [workspace_id, id, posting_date], onDelete: NoAction, onUpdate: NoAction)
+  ledger_transaction LedgerTransaction @relation(fields: [workspace_id, transaction_id, posting_date, transaction_kind], references: [workspace_id, id, posting_date, kind], onDelete: NoAction, onUpdate: NoAction)
+
+  @@id([workspace_id, payment_id, kind])
+  @@unique([workspace_id, transaction_id])
+  @@map("loan_payment_leg")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model MerchantRule {
+  workspace_id                                                            String       @db.Uuid
+  id                                                                      String       @db.VarChar(160)
+  match_text                                                              String       @db.VarChar(80)
+  mode                                                                    String
+  direction                                                               String
+  account_id                                                              String?      @db.VarChar(160)
+  category_id                                                             String       @db.VarChar(160)
+  subcategory_id                                                          String?      @db.VarChar(160)
+  category_kind                                                           String
+  priority                                                                Int          @default(0)
+  active                                                                  Boolean      @default(true)
+  version                                                                 Int          @default(0)
+  created_at                                                              DateTime     @default(now()) @db.Timestamptz(6)
+  updated_at                                                              DateTime     @default(now()) @db.Timestamptz(6)
+  account                                                                 Account?     @relation(fields: [workspace_id, account_id], references: [workspace_id, id], onDelete: NoAction, onUpdate: NoAction)
+  category_merchant_rule_workspace_id_category_id_category_kindTocategory Category     @relation("merchant_rule_workspace_id_category_id_category_kindTocategory", fields: [workspace_id, category_id, category_kind], references: [workspace_id, id, kind], onDelete: NoAction, onUpdate: NoAction)
+  category_merchant_rule_workspace_id_category_idTocategory               Category     @relation("merchant_rule_workspace_id_category_idTocategory", fields: [workspace_id, category_id], references: [workspace_id, id], onDelete: NoAction, onUpdate: NoAction)
+  subcategory                                                             Subcategory? @relation(fields: [workspace_id, category_id, subcategory_id], references: [workspace_id, category_id, id], onDelete: NoAction, onUpdate: NoAction)
+  workspace                                                               Workspace    @relation(fields: [workspace_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@id([workspace_id, id])
+  @@index([workspace_id, direction, priority(sort: Desc)], map: "merchant_rule_priority_idx", where: raw("active"))
+  @@map("merchant_rule")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model MigrationRecord {
+  workspace_id   String    @db.Uuid
+  fingerprint    Bytes
+  source_version Int
+  record_counts  Json
+  created_at     DateTime  @default(now()) @db.Timestamptz(6)
+  workspace      Workspace @relation(fields: [workspace_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@id([workspace_id, fingerprint])
+  @@map("migration_record")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model MonthlyBudget {
+  workspace_id    String           @db.Uuid
+  month           DateTime         @db.Date
+  amount          BigInt
+  warning         Int              @default(80)
+  version         Int              @default(0)
+  created_at      DateTime         @default(now()) @db.Timestamptz(6)
+  updated_at      DateTime         @default(now()) @db.Timestamptz(6)
+  category_budget CategoryBudget[]
+  workspace       Workspace        @relation(fields: [workspace_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@id([workspace_id, month])
+  @@map("monthly_budget")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model RecurringItem {
+  workspace_id                                                             String                @db.Uuid
+  id                                                                       String                @db.VarChar(160)
+  name                                                                     String                @db.VarChar(80)
+  merchant                                                                 String                @db.VarChar(80)
+  description                                                              String                @default("") @db.VarChar(500)
+  notes                                                                    String                @default("") @db.VarChar(500)
+  amount                                                                   BigInt
+  variable                                                                 Boolean               @default(false)
+  category_id                                                              String                @db.VarChar(160)
+  subcategory_id                                                           String?               @db.VarChar(160)
+  category_kind                                                            String                @default("expense")
+  account_id                                                               String                @db.VarChar(160)
+  payment_method                                                           String
+  frequency                                                                String
+  interval_days                                                            Int
+  start_date                                                               DateTime              @db.Date
+  first_due                                                                DateTime              @db.Date
+  anchor_date                                                              DateTime              @db.Date
+  end_date                                                                 DateTime?             @db.Date
+  reminder_days                                                            Int
+  status                                                                   String
+  subscription                                                             Boolean               @default(false)
+  version                                                                  Int                   @default(0)
+  created_at                                                               DateTime              @default(now()) @db.Timestamptz(6)
+  updated_at                                                               DateTime              @default(now()) @db.Timestamptz(6)
+  account                                                                  Account               @relation(fields: [workspace_id, account_id], references: [workspace_id, id], onDelete: NoAction, onUpdate: NoAction)
+  category_recurring_item_workspace_id_category_id_category_kindTocategory Category              @relation("recurring_item_workspace_id_category_id_category_kindTocategory", fields: [workspace_id, category_id, category_kind], references: [workspace_id, id, kind], onDelete: NoAction, onUpdate: NoAction)
+  category_recurring_item_workspace_id_category_idTocategory               Category              @relation("recurring_item_workspace_id_category_idTocategory", fields: [workspace_id, category_id], references: [workspace_id, id], onDelete: NoAction, onUpdate: NoAction)
+  subcategory                                                              Subcategory?          @relation(fields: [workspace_id, category_id, subcategory_id], references: [workspace_id, category_id, id], onDelete: NoAction, onUpdate: NoAction)
+  workspace                                                                Workspace             @relation(fields: [workspace_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  recurring_occurrence                                                     RecurringOccurrence[]
+
+  @@id([workspace_id, id])
+  @@map("recurring_item")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model RecurringOccurrence {
+  workspace_id       String             @db.Uuid
+  id                 String             @db.VarChar(160)
+  item_id            String             @db.VarChar(160)
+  scheduled_date     DateTime           @db.Date
+  due_date           DateTime           @db.Date
+  skipped            Boolean            @default(false)
+  transaction_id     String?            @db.VarChar(160)
+  transaction_kind   String             @default("expense")
+  version            Int                @default(0)
+  created_at         DateTime           @default(now()) @db.Timestamptz(6)
+  updated_at         DateTime           @default(now()) @db.Timestamptz(6)
+  workspace          Workspace          @relation(fields: [workspace_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  recurring_item     RecurringItem      @relation(fields: [workspace_id, item_id], references: [workspace_id, id], onDelete: NoAction, onUpdate: NoAction)
+  ledger_transaction LedgerTransaction? @relation(fields: [workspace_id, transaction_id, transaction_kind], references: [workspace_id, id, kind], onDelete: NoAction, onUpdate: NoAction)
+
+  @@id([workspace_id, id])
+  @@unique([workspace_id, item_id, scheduled_date])
+  @@unique([workspace_id, transaction_id])
+  @@index([workspace_id, due_date], map: "recurring_due_idx")
+  @@map("recurring_occurrence")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model SavingsAllocation {
+  workspace_id       String             @db.Uuid
+  id                 String             @db.VarChar(160)
+  goal_id            String             @db.VarChar(160)
+  account_id         String             @db.VarChar(160)
+  amount             BigInt
+  kind               String
+  transfer_id        String?            @db.VarChar(160)
+  transfer_kind      String             @default("transfer")
+  posting_date       DateTime           @db.Date
+  notes              String             @default("") @db.VarChar(500)
+  version            Int                @default(0)
+  created_at         DateTime           @default(now()) @db.Timestamptz(6)
+  updated_at         DateTime           @default(now()) @db.Timestamptz(6)
+  account            Account            @relation(fields: [workspace_id, account_id], references: [workspace_id, id], onDelete: NoAction, onUpdate: NoAction)
+  workspace          Workspace          @relation(fields: [workspace_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  savings_goal       SavingsGoal        @relation(fields: [workspace_id, goal_id], references: [workspace_id, id], onDelete: NoAction, onUpdate: NoAction)
+  ledger_transaction LedgerTransaction? @relation(fields: [workspace_id, transfer_id, transfer_kind], references: [workspace_id, id, kind], onDelete: NoAction, onUpdate: NoAction)
+
+  @@id([workspace_id, id])
+  @@unique([workspace_id, transfer_id])
+  @@index([workspace_id, account_id, posting_date], map: "savings_account_idx")
+  @@index([workspace_id, goal_id, posting_date], map: "savings_goal_idx")
+  @@map("savings_allocation")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model SavingsGoal {
+  workspace_id       String              @db.Uuid
+  id                 String              @db.VarChar(160)
+  name               String              @db.VarChar(80)
+  kind               String
+  amount             BigInt
+  target_date        DateTime            @db.Date
+  start_date         DateTime            @db.Date
+  linked_account_id  String?             @db.VarChar(160)
+  priority           String
+  color              String              @db.VarChar(7)
+  icon               String              @db.VarChar(40)
+  notes              String              @default("") @db.VarChar(500)
+  status             String
+  version            Int                 @default(0)
+  created_at         DateTime            @default(now()) @db.Timestamptz(6)
+  updated_at         DateTime            @default(now()) @db.Timestamptz(6)
+  savings_allocation SavingsAllocation[]
+  workspace          Workspace           @relation(fields: [workspace_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  account            Account?            @relation(fields: [workspace_id, linked_account_id], references: [workspace_id, id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@id([workspace_id, id])
+  @@map("savings_goal")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model Session {
+  id               String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  user_id          String    @db.Uuid
+  token_hash       Bytes     @unique
+  created_at       DateTime  @default(now()) @db.Timestamptz(6)
+  last_seen_at     DateTime  @default(now()) @db.Timestamptz(6)
+  authenticated_at DateTime  @default(now()) @db.Timestamptz(6)
+  idle_expires_at  DateTime  @db.Timestamptz(6)
+  expires_at       DateTime  @db.Timestamptz(6)
+  revoked_at       DateTime? @db.Timestamptz(6)
+  app_user         AppUser   @relation(fields: [user_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([expires_at], map: "session_expiry_idx")
+  @@index([user_id, expires_at], map: "session_user_idx", where: raw("(revoked_at IS NULL)"))
+  @@map("session")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+/// This model contains an expression index which requires additional setup for migrations. Visit https://pris.ly/d/expression-indexes for more info.
+model Subcategory {
+  workspace_id       String              @db.Uuid
+  id                 String              @db.VarChar(160)
+  category_id        String              @db.VarChar(160)
+  name               String              @db.VarChar(80)
+  archived           Boolean             @default(false)
+  version            Int                 @default(0)
+  created_at         DateTime            @default(now()) @db.Timestamptz(6)
+  updated_at         DateTime            @default(now()) @db.Timestamptz(6)
+  category_budget    CategoryBudget[]
+  event_allocation   EventAllocation[]
+  ledger_transaction LedgerTransaction[]
+  merchant_rule      MerchantRule[]
+  recurring_item     RecurringItem[]
+  category           Category            @relation(fields: [workspace_id, category_id], references: [workspace_id, id], onDelete: NoAction, onUpdate: NoAction)
+  workspace          Workspace           @relation(fields: [workspace_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@id([workspace_id, category_id, id])
+  @@map("subcategory")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model UserPreference {
+  user_id  String  @id @db.Uuid
+  theme    String  @default("dark")
+  sidebar  String  @default("expanded")
+  app_user AppUser @relation(fields: [user_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@map("user_preference")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model Vendor {
+  workspace_id       String              @db.Uuid
+  id                 String              @db.VarChar(160)
+  event_id           String              @db.VarChar(160)
+  name               String              @db.VarChar(80)
+  service            String              @db.VarChar(80)
+  category_id        String              @db.VarChar(160)
+  category_kind      String              @default("expense")
+  agreed             BigInt
+  contact            String              @default("") @db.VarChar(120)
+  due_date           DateTime            @db.Date
+  notes              String              @default("") @db.VarChar(500)
+  cancelled          Boolean             @default(false)
+  version            Int                 @default(0)
+  created_at         DateTime            @default(now()) @db.Timestamptz(6)
+  updated_at         DateTime            @default(now()) @db.Timestamptz(6)
+  ledger_transaction LedgerTransaction[]
+  category           Category            @relation(fields: [workspace_id, category_id, category_kind], references: [workspace_id, id, kind], onDelete: NoAction, onUpdate: NoAction)
+  event              Event               @relation(fields: [workspace_id, event_id], references: [workspace_id, id], onDelete: NoAction, onUpdate: NoAction)
+  workspace          Workspace           @relation(fields: [workspace_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@id([workspace_id, id])
+  @@unique([workspace_id, event_id, id])
+  @@index([workspace_id, event_id, due_date], map: "vendor_event_idx")
+  @@map("vendor")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model Workspace {
+  id                   String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name                 String                @db.VarChar(80)
+  kind                 String                @default("personal")
+  currency             String                @default("INR") @db.Char(3)
+  timezone             String                @default("Asia/Kolkata")
+  created_at           DateTime              @default(now()) @db.Timestamptz(6)
+  revision             BigInt                @default(0)
+  account              Account[]
+  audit_log            AuditLog[]
+  category             Category[]
+  category_budget      CategoryBudget[]
+  contribution         Contribution[]
+  event                Event[]
+  event_allocation     EventAllocation[]
+  idempotency_record   IdempotencyRecord[]
+  import_batch         ImportBatch[]
+  import_row           ImportRow[]
+  ledger_transaction   LedgerTransaction[]
+  loan                 Loan[]
+  loan_payment         LoanPayment[]
+  loan_payment_leg     LoanPaymentLeg[]
+  merchant_rule        MerchantRule[]
+  migration_record     MigrationRecord[]
+  monthly_budget       MonthlyBudget[]
+  recurring_item       RecurringItem[]
+  recurring_occurrence RecurringOccurrence[]
+  savings_allocation   SavingsAllocation[]
+  savings_goal         SavingsGoal[]
+  subcategory          Subcategory[]
+  vendor               Vendor[]
+  workspace_member     WorkspaceMember?
+  workspace_preference WorkspacePreference?
+
+  @@map("workspace")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model WorkspaceMember {
+  workspace_id String    @unique @db.Uuid
+  user_id      String    @unique @db.Uuid
+  role         String    @default("owner")
+  created_at   DateTime  @default(now()) @db.Timestamptz(6)
+  app_user     AppUser   @relation(fields: [user_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  workspace    Workspace @relation(fields: [workspace_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@id([workspace_id, user_id])
+  @@map("workspace_member")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model WorkspacePreference {
+  workspace_id       String    @id @db.Uuid
+  selected_month     DateTime? @db.Date
+  currency_display   String    @default("Symbol")
+  date_format        String    @default("DD MMM YYYY")
+  year_start         Int       @default(4)
+  default_account_id String?   @db.VarChar(160)
+  page_size          Int       @default(10)
+  report_period      String    @default("Current month")
+  budget_warning     Int       @default(80)
+  remind_budgets     Boolean   @default(true)
+  remind_recurring   Boolean   @default(true)
+  remind_overdue     Boolean   @default(true)
+  remind_emi         Boolean   @default(true)
+  remind_goals       Boolean   @default(true)
+  account            Account?  @relation(fields: [workspace_id, default_account_id], references: [workspace_id, id], onDelete: NoAction, onUpdate: NoAction)
+  workspace          Workspace @relation(fields: [workspace_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@map("workspace_preference")
+}

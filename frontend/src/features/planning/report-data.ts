@@ -11,8 +11,8 @@ import {
   totalsByCategory,
   transactionCategory,
   withinRange,
-} from "@/features/financial/calculations";
-import { contributionIncome } from "@/features/financial/event-calculations";
+} from "../financial/calculations.js";
+import { contributionIncome } from "../financial/event-calculations.js";
 import {
   accountLabels,
   transactionLabels,
@@ -22,16 +22,16 @@ import {
   type FinancialPreferences,
   type Transaction,
   type TransactionType,
-} from "@/features/financial/model";
+} from "../financial/model.js";
 import {
   budgetOverview,
   listOccurrences,
   loanOutstanding,
   reservedSavings,
   trackedWorth,
-} from "@/features/financial/planning-calculations";
-import { isAsset, paymentRows } from "@/features/financial/planning-integrity";
-import { monthLabel } from "@/utils/format";
+} from "../financial/planning-calculations.js";
+import { isAsset, paymentRows } from "../financial/planning-integrity.js";
+import { monthLabel } from "../../utils/format.js";
 
 export const reportTypes = [
   "Income and expenses",
@@ -74,7 +74,7 @@ const row = (
   date?: string,
 ): ReportRow => ({ id, label, values, date });
 const metrics = (labels: string[], values: number[]) =>
-  labels.map((label, i) => ({ label, value: values[i] }));
+  labels.map((label, i) => ({ label, value: values[i] ?? 0 }));
 export function periodRange(
   period: FinancialPreferences["reportPeriod"],
   month: string,
@@ -291,7 +291,7 @@ export function makeReport(
             ...item,
             id: "category:" + item.id,
             label: "Category · " + item.label,
-            values: [0, 0, 0, item.values[0], 0],
+            values: [0, 0, 0, item.values[0] ?? 0, 0],
           })),
           ...[...sources].map(([label, amount]) =>
             row("source:" + label, "Income source · " + label, [
@@ -563,7 +563,7 @@ export function makeReport(
           ...metrics(
             columns,
             columns.map((_, i) =>
-              rows.reduce((sum, row) => sum + row.values[i], 0),
+              rows.reduce((sum, row) => sum + (row.values[i] ?? 0), 0),
             ),
           ),
           {

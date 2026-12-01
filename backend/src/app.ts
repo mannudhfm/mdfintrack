@@ -1,0 +1,105 @@
+import { randomUUID } from "node:crypto";
+import express from "express";
+import helmet from "helmet";
+import type { Logger } from "pino";
+import swagger from "swagger-ui-express";
+import { createAuth } from "./auth/router.js";
+import type { AuthConfig } from "./auth/security.js";
+import type { PrismaClient } from "./generated/prisma/client.js";
+import { errorHandler } from "./http/errors.js";
+import { apiDocs } from "./http/openapi.js";
+import { coreApi } from "./finance/core.js";
+import { advancedApi } from "./finance/advanced.js";
+
+export function createApp({
+  checkDatabase,
+  logger,
+  development = false,
+  auth,
+}: {
+  checkDatabase: () => Promise<void>;
+  logger: Logger;
+  development?: boolean;
+  auth?: AuthConfig & { db: PrismaClient };
+}) {
+  const app = express();
+  const docs = apiDocs();
+  app.disable("x-powered-by");
+  app.use((req, res, next) => {
+    const start = process.hrtime.bigint();
+    const requestId = randomUUID();
+    res.locals.requestId = requestId;
+    res.set("X-Request-Id", requestId);
+    res.once("finish", () => {
+      logger.info(
+        {
+          requestId,
+          method: req.method,
+          status: res.statusCode,
+          elapsedMs: Number(process.hrtime.bigint() - start) / 1_000_000,
+        },
+        "HTTP response",
+      );
+    });
+    next();
+  });
+  app.use(helmet());
+  app.use("/api/v1", (_req, res, next) => {
+    res.set("Cache-Control", "no-store");
+    next();
+  });
+  app.get("/api/v1/health", (_req, res) => res.json({ status: "ok" }));
+  app.get("/api/v1/ready", async (_req, res) => {
+    try {
+      await checkDatabase();
+      res.json({ status: "ready" });
+    } catch {
+      logger.warn(
+        { requestId: res.locals.requestId },
+        "Database readiness check failed",
+      );
+      res.status(503).json({
+        error: {
+          code: "NOT_READY",
+          message: "Service is not ready.",
+          requestId: res.locals.requestId,
+        },
+      });
+    }
+  });
+  if (auth) {
+    docs.doc.components.securitySchemes.session.name = auth.secure
+      ? "__Host-mdft_session"
+      : "mdft_session";
+    const middleware = createAuth(auth.db, auth, docs);
+    app.use("/api/v1/auth", express.json({ limit: "12kb" }), middleware.router);
+    app.use(
+      "/api/v1",
+      express.json({ limit: "128kb" }),
+      coreApi(auth.db, middleware, docs),
+    );
+    app.use("/api/v1", advancedApi(auth.db, middleware, docs));
+  }
+  if (development) {
+    app.get("/api/v1/openapi.json", (_req, res) => res.json(docs.doc));
+    app.use(
+      "/docs",
+      helmet.contentSecurityPolicy({
+        directives: { upgradeInsecureRequests: null },
+      }),
+      swagger.serve,
+      swagger.setup(docs.doc),
+    );
+  }
+  app.use((_req, res) =>
+    res.status(404).json({
+      error: {
+        code: "NOT_FOUND",
+        message: "Resource not found.",
+        requestId: res.locals.requestId,
+      },
+    }),
+  );
+  app.use(errorHandler(logger));
+  return app;
+}

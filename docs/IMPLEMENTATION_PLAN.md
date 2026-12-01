@@ -39,3 +39,21 @@ For a future backend, retain IDs, source and external references, date-only fiel
 - **4H.** Run all tests and lint, TypeScript, formatting, build, and responsive checks. See the README for workflows and project status for results.
 
 Phase 5 can define server-side schemas and transactional APIs, authenticated workspace isolation, and RTK Query endpoints after approval. Retain integer paise, date-only posting dates, and IDs. Add foreign keys, unique occurrence and import constraints, transaction group atomicity, optimistic concurrency, and server-side validation parity before migrating local demo data. Bank extraction and live statement synchronization remain separate future work.
+
+## Phase 5A–5B implementation
+
+- **5A.** Compose runs PostgreSQL 17 on loopback with a persistent development volume. Express provides liveness and database readiness. Prisma 7 configuration and native Argon2id were verified on Windows.
+- **5B.** The SQL migration defines the relational schema and PostgreSQL-specific constraints. Prisma maps the tables and the adapter supplies the shared pool. Integration tests use a separately provisioned, guarded PostgreSQL service. Each future financial write acquires a workspace lock and verifies aggregate monetary bounds in the transaction. See [schema and write contract](DATABASE_SCHEMA.md).
+
+## Phase 5C–5E implementation
+
+- **5C.** Registration, Argon2id, PostgreSQL sessions, session management, login throttling, origin and CSRF validation, and workspace authorization. See [authentication](AUTHENTICATION.md).
+- **5D.** Core ledger commands shared with the browser, versioned financial APIs, PostgreSQL pagination, dashboard summaries, and monthly reporting.
+- **5E.** Events, contributions, demo statement import and undo, budgeting, recurring payments, savings, loans, reports, and settings. See the [REST API contract](API.md).
+
+## Proposed Phase 5F–5G
+
+- **5F.** Add RTK Query and an authenticated app shell with login, registration, session expiry, and protected routing. Connect financial features in sequence, invalidate ledger-derived reads after committed mutations, handle 412 conflicts, and keep authenticated API responses and cached sessions out of PWA storage. Verify isolation and desktop, tablet, and mobile behavior in both themes.
+- **5G.** Add explicit browser dataset preview and one-time import, then add workspace JSON export and validated restore. Validate stable IDs, versions, ownership, totals, and cross-record references in a locked transaction. Record dataset fingerprints, retain a recoverable browser backup, and keep demo data isolated. Exercise repeat safety, rollback, and restore with real PostgreSQL.
+
+Obtain explicit approval before starting 5F.

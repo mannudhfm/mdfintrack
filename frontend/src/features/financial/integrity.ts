@@ -1,4 +1,4 @@
-import { indexById } from "./calculations";
+import { indexById } from "./calculations.js";
 import {
   accountSchema,
   categorySchema,
@@ -10,10 +10,13 @@ import {
   UNCATEGORIZED,
   transactionSchema,
   type Dataset,
-} from "./model";
-import { phaseThreeCollections, withContributionCategory } from "./event-seed";
-import { planningIssue } from "./planning-integrity";
-import { planningSeed } from "./planning-seed";
+} from "./model.js";
+import {
+  phaseThreeCollections,
+  withContributionCategory,
+} from "./event-seed.js";
+import { planningIssue } from "./planning-integrity.js";
+import { planningSeed } from "./planning-seed.js";
 
 export const canonicalName = (value: string) => value.trim().toLowerCase();
 

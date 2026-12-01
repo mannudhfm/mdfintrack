@@ -1,11 +1,11 @@
-import { expenseAmount, indexById, originalExpense } from "./calculations";
+import { expenseAmount, indexById, originalExpense } from "./calculations.js";
 import type {
   Dataset,
   EventAllocation,
   EventContribution,
   EventVendor,
   Transaction,
-} from "./model";
+} from "./model.js";
 
 export const contributionIncome = (rows: readonly Transaction[]) =>
   rows.reduce(

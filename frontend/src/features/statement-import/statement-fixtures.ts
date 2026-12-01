@@ -1,4 +1,4 @@
-import type { directions, statementTypes } from "@/features/financial/model";
+import type { directions, statementTypes } from "../financial/model.js";
 
 export const institutions = [
   "SBI",

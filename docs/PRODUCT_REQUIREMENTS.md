@@ -35,3 +35,11 @@ Refunds post in the refund’s period and inherit the original expense’s categ
 - Loans track dated opening principal and grouped disbursements, EMI splits, prepayments, and fees. Transferred principal reduces debt. Interest and fees post as regular expenses. Calculators use hypothetical data independent of the ledger.
 - Reports cover 11 views, chart and table summaries, filters, local CSV exports, and browser printing. Consolidated cash tracks cash movement through asset accounts. Account views include transfers in their account-specific direction.
 - Settings control appearance, INR and date display, defaults, and in-app reminders. Backup restore previews and validates a complete supported snapshot before replacement. Phase 4 uses fictional data and local persistence.
+
+## Phase 5A–5E
+
+- Provide a local Express service with liveness, readiness, and development API documentation.
+- Store the financial model in workspace-qualified PostgreSQL records. Enforce financial relationship integrity and preserve integer paise and posting dates.
+- Separate local development and test databases.
+- Register a personal workspace with an empty ledger. Authenticate with an HTTP-only cookie and protect writes with browser-bound CSRF. Authorize financial reads and writes against the active owner workspace.
+- Expose core and advanced financial workflows through the REST API. Reuse the browser financial rules and commit grouped changes atomically with audit records, revision checks, and retry protection. Keep the current browser persistence flow available until Phase 5F–5G is approved.

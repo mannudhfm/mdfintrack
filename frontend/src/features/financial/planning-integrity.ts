@@ -1,12 +1,12 @@
 import { addMonths, parseISO } from "date-fns";
-import { affectsAccount, dateOnly, indexById } from "./calculations";
+import { affectsAccount, dateOnly, indexById } from "./calculations.js";
 import type {
   Account,
   Category,
   Dataset,
   LoanPayment,
   Transaction,
-} from "./model";
+} from "./model.js";
 
 export const isAsset = (account: Account | undefined): account is Account =>
   Boolean(account && account.type !== "credit" && account.type !== "loan");

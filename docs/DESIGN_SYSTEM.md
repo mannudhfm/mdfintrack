@@ -9,3 +9,5 @@ Phase 2 module layouts use `styles/finance.css` and shared stat, icon, dialog, a
 Phase 3 builds on the same tokens through `styles/phase3.css`. Event tabs use selected state and arrow-key navigation. Wizard steps announce the current stage and receive focus on navigation. Duplicate and extraction states use text labels alongside color.
 
 Phase 4 adds a seven-column recurring calendar, labeled progress indicators, keyboard-scrollable report tables, and browser-print styles in `styles/planning.css`. Planning forms reuse the focus-managed financial dialog with field labels and inline validation. Use short status text alongside color for thresholds and obligations.
+
+Future authenticated screens should use the existing violet tokens, field labels, focus styles, and responsive shell. The development API reference uses Swagger's own developer tooling styles.

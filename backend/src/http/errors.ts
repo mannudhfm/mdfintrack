@@ -1,0 +1,86 @@
+import type { ErrorRequestHandler, Response } from "express";
+import type { Logger } from "pino";
+import { z } from "zod";
+
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+export const invalid = (message: string) =>
+  new ApiError(422, "VALIDATION", message);
+export const missing = () =>
+  new ApiError(404, "NOT_FOUND", "Resource not found.");
+export const conflict = (message: string) =>
+  new ApiError(409, "CONFLICT", message);
+export function input<S extends z.ZodType>(
+  schema: S,
+  value: unknown,
+): z.output<S> {
+  const parsed = schema.safeParse(value);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    throw invalid(
+      issue?.path.length
+        ? "Check " + issue.path.map(String).join(".") + "."
+        : "Check the request fields.",
+    );
+  }
+  return parsed.data;
+}
+export function requestId(res: Response): string {
+  return res.locals.requestId as string;
+}
+
+export function errorHandler(logger: Logger): ErrorRequestHandler {
+  return (error: unknown, _req, res, next) => {
+    if (res.headersSent) {
+      next(error);
+      return;
+    }
+    const details = error as {
+      code?: string;
+      type?: string;
+      meta?: { code?: string };
+    } | null;
+    const dbCode = details?.meta?.code ?? details?.code;
+    const known =
+      error instanceof ApiError
+        ? error
+        : details?.type === "entity.too.large"
+          ? new ApiError(413, "TOO_LARGE", "Request body is too large.")
+          : details?.type === "entity.parse.failed"
+            ? new ApiError(
+                400,
+                "INVALID_JSON",
+                "Request body must contain valid JSON.",
+              )
+            : dbCode &&
+                [
+                  "P2002",
+                  "P2003",
+                  "P2034",
+                  "23503",
+                  "23505",
+                  "23514",
+                  "55P03",
+                  "40001",
+                  "40P01",
+                ].includes(dbCode)
+              ? conflict("The operation conflicts with current records.")
+              : new ApiError(500, "INTERNAL_ERROR", "Unexpected server error.");
+    if (known.status >= 500)
+      logger.error({ requestId: requestId(res) }, "Unhandled request error");
+    res.status(known.status).json({
+      error: {
+        code: known.code,
+        message: known.message,
+        requestId: requestId(res),
+      },
+    });
+  };
+}

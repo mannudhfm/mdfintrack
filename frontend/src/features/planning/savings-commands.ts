@@ -1,15 +1,15 @@
-import { nanoid } from "@reduxjs/toolkit";
+import { newFinancialId } from "./helpers.js";
 import type {
   Dataset,
   SavingsAllocation,
   Transaction,
-} from "@/features/financial/model";
+} from "../financial/model.js";
 import {
   availableSavings,
   reservedSavings,
-} from "@/features/financial/planning-calculations";
-import { isAsset } from "@/features/financial/planning-integrity";
-import { applyFinancialCommand } from "@/features/financial/state";
+} from "../financial/planning-calculations.js";
+import { isAsset } from "../financial/planning-integrity.js";
+import { applyFinancialCommand } from "../financial/domain-commands.js";
 
 export function allocateSavings(
   data: Dataset,
@@ -54,7 +54,7 @@ export function allocateSavings(
       return "The source account has insufficient available funds.";
     const timestamp = new Date().toISOString();
     const transfer: Transaction = {
-      id: nanoid(),
+      id: newFinancialId(),
       type: "transfer",
       source: "manual",
       accountId: source.id,

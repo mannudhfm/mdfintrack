@@ -4,7 +4,7 @@ import type {
   FinancialPreferences,
   Planning,
   RecurringItem,
-} from "./model";
+} from "./model.js";
 
 export const defaultFinancialPreferences: FinancialPreferences = {
   currency: "Symbol",
@@ -133,7 +133,7 @@ export function planningSeed(
   plan.savings = [
     {
       id: "demo-reservation-emergency",
-      goalId: plan.goals[0].id,
+      goalId: "demo-goal-emergency",
       accountId: "savings",
       amount: 4500000,
       kind: "reserve",

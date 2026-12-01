@@ -13,7 +13,7 @@ import type {
   ExpenseScope,
   FinancialSummary,
   Transaction,
-} from "./model";
+} from "./model.js";
 
 export const indexById = <T extends { id: string }>(items: readonly T[]) =>
   new Map(items.map((item) => [item.id, item]));

@@ -1,18 +1,15 @@
 import { addDays, parseISO } from "date-fns";
-import { applyFinancialCommand } from "@/features/financial/state";
-import { dateOnly } from "@/features/financial/calculations";
-import {
-  occurrenceKey,
-  loanLinkFor,
-} from "@/features/financial/planning-integrity";
-import { scheduleDates } from "@/features/financial/planning-calculations";
+import { applyFinancialCommand } from "../financial/domain-commands.js";
+import { dateOnly } from "../financial/calculations.js";
+import { occurrenceKey, loanLinkFor } from "../financial/planning-integrity.js";
+import { scheduleDates } from "../financial/planning-calculations.js";
 import type {
   Dataset,
   RecurringItem,
   RecurringOccurrence,
   Transaction,
-} from "@/features/financial/model";
-import { upsert } from "./helpers";
+} from "../financial/model.js";
+import { upsert } from "./helpers.js";
 
 export function saveRecurring(
   data: Dataset,
