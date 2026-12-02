@@ -476,10 +476,12 @@ export function MonthlyExpensesPage() {
               {comparison.map(({ label, current, previous }) => (
                 <div key={label}>
                   <dt>{label}</dt>
-                  <dd>{changeLabel(current, previous, prior.length > 0)}</dd>
-                  <small>
-                    {inr(current)} vs {inr(previous)}
-                  </small>
+                  <dd>
+                    {changeLabel(current, previous, prior.length > 0)}
+                    <small>
+                      {inr(current)} vs {inr(previous)}
+                    </small>
+                  </dd>
                 </div>
               ))}
             </dl>

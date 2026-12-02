@@ -52,7 +52,9 @@ export type Settings = {
 export type DashboardView = {
   month: string;
   summary: FinancialSummary;
-  budget: BudgetView;
+  budget: Omit<BudgetView, "transactions" | "rows"> & {
+    rows: Omit<BudgetView["rows"][number], "transactions" | "category">[];
+  };
   accounts: ({ id: string } & AccountPosition)[];
   recent: Transaction[];
   trend: ({ month: string } & FinancialSummary)[];

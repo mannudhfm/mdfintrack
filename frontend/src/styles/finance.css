@@ -408,6 +408,10 @@
 .finance-comparison small {
   color: var(--muted);
 }
+.finance-comparison small {
+  display: block;
+  font-weight: 400;
+}
 .finance-breakdown {
   list-style: none;
 }

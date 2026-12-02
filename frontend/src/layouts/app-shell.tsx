@@ -61,11 +61,14 @@ function Navigation({ onNavigate }: { onNavigate?: () => void }) {
 
 function Brand() {
   return (
-    <NavLink to="/" className="brand" aria-label="MD FinTrack dashboard">
+    <NavLink
+      to="/"
+      className="brand"
+      aria-label="MD FinTrack personal finance dashboard"
+    >
       <img src="/icon.svg" alt="" width="35" height="35" />
       <span>
-        <strong>MD FinTrack</strong>
-        <small>PERSONAL FINANCE</small>
+        <strong>MD FinTrack</strong> <small>PERSONAL FINANCE</small>
       </span>
     </NavLink>
   );
@@ -74,19 +77,20 @@ function Brand() {
 function ThemeButton({ compact = false }: { compact?: boolean }) {
   const theme = useTheme();
   const dispatch = useAppDispatch();
+  const current = theme === "dark" ? "Dark mode" : "Light mode";
   const label =
     theme === "dark" ? "Switch to light mode" : "Switch to dark mode";
   const Icon = theme === "dark" ? Moon : Sun;
   return (
     <Button
       variant="ghost"
-      aria-label={label}
+      aria-label={compact ? label : current + ". " + label}
       title={label}
       className={compact ? "icon-button" : "sidebar-theme"}
       onClick={() => dispatch(toggleTheme())}
     >
       <Icon size={17} aria-hidden="true" />
-      {!compact && <span>{theme === "dark" ? "Dark mode" : "Light mode"}</span>}
+      {!compact && <span>{current}</span>}
     </Button>
   );
 }
@@ -99,6 +103,14 @@ export function AppShell({ offline = false }: { offline?: boolean }) {
   const profile = demo
     ? "Demo User"
     : (currentData?.user.name ?? "Your account");
+  const initials = demo
+    ? "MD"
+    : profile
+        .split(/\s+/)
+        .slice(0, 2)
+        .map((word) => word[0])
+        .join("")
+        .toUpperCase();
   const theme = useTheme();
   const themeChoice = useAppSelector((state) => state.workspace.theme);
   const sidebar = useAppSelector((state) => state.workspace.sidebar);
@@ -274,18 +286,11 @@ export function AppShell({ offline = false }: { offline?: boolean }) {
                 <Button
                   variant="ghost"
                   className="profile-trigger"
-                  aria-label="Profile menu"
+                  aria-label={initials + " " + profile + " profile menu"}
                 >
-                  <span className="avatar">
-                    {demo
-                      ? "MD"
-                      : profile
-                          .split(/\s+/)
-                          .slice(0, 2)
-                          .map((word) => word[0])
-                          .join("")
-                          .toUpperCase()}
-                  </span>
+                  <span className="avatar" aria-hidden="true">
+                    {initials}
+                  </span>{" "}
                   <span className="profile-name">{profile}</span>
                   <ChevronDown size={13} className="profile-chevron" />
                 </Button>
