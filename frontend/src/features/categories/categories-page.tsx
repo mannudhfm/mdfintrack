@@ -37,7 +37,7 @@ function CategoryForm({
   onClose: () => void;
 }) {
   const data = useAppSelector((state) => state.financial.data);
-  const run = useFinancialCommand();
+  const run = useFinancialCommand(true);
   const [subs, setSubs] = useState<Subcategory[]>(current?.subcategories ?? []);
   const [error, setError] = useState("");
   const index = indexById(data.transactions);
@@ -45,7 +45,7 @@ function CategoryForm({
     (row) =>
       transactionCategory(row, index)?.categoryId === current?.id && current,
   );
-  function save(event: FormEvent<HTMLFormElement>) {
+  async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const fields = new FormData(event.currentTarget);
     const parsed = categorySchema.safeParse({
@@ -65,7 +65,8 @@ function CategoryForm({
       setError("Enter a name for the category and every subcategory.");
       return;
     }
-    const issue = run({ kind: "save-category", category: parsed.data });
+    const saving = run({ kind: "save-category", category: parsed.data });
+    const issue = saving instanceof Promise ? await saving : saving;
     if (issue) setError(issue);
     else onClose();
   }
@@ -193,7 +194,7 @@ function CategoryForm({
         )}
         <div className="dialog-actions">
           <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" type="submit">
+          <Button variant="primary" type="submit" disabled={run.pending}>
             Save category
           </Button>
         </div>
@@ -364,12 +365,14 @@ export function CategoriesPage() {
           description="Historical transactions will still display this category."
           label="Archive category"
           onClose={() => setArchive(null)}
-          onConfirm={() => {
-            run({
-              kind: "save-category",
-              category: { ...archive, archived: true },
-            });
-            setArchive(null);
+          onConfirm={async () => {
+            if (
+              !(await run({
+                kind: "save-category",
+                category: { ...archive, archived: true },
+              }))
+            )
+              setArchive(null);
           }}
         />
       )}

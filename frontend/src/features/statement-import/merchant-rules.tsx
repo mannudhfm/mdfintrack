@@ -17,7 +17,7 @@ function RuleForm({
   onDone: () => void;
 }) {
   const data = useAppSelector((state) => state.financial.data),
-    run = useFinancialCommand();
+    run = useFinancialCommand(true);
   const [direction, setDirection] = useState(current?.direction ?? "debit");
   const [category, setCategory] = useState(current?.categoryId ?? "");
   const [issue, setIssue] = useState("");
@@ -27,7 +27,7 @@ function RuleForm({
       item.id !== CONTRIBUTION_CATEGORY &&
       item.type === (direction === "debit" ? "expense" : "income"),
   );
-  function save(e: FormEvent<HTMLFormElement>) {
+  async function save(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const f = new FormData(e.currentTarget);
     const pick = (name: string) => String(f.get(name) ?? "").trim();
@@ -48,7 +48,8 @@ function RuleForm({
       );
       return;
     }
-    const error = run({ kind: "save-rule", rule: parsed.data });
+    const saving = run({ kind: "save-rule", rule: parsed.data });
+    const error = saving instanceof Promise ? await saving : saving;
     if (error) setIssue(error);
     else onDone();
   }
@@ -166,7 +167,7 @@ function RuleForm({
       )}
       <div className="dialog-actions">
         <Button onClick={onDone}>Cancel</Button>
-        <Button variant="primary" type="submit">
+        <Button variant="primary" type="submit" disabled={run.pending}>
           Save rule
         </Button>
       </div>
@@ -203,8 +204,8 @@ export function MerchantRules({ onClose }: { onClose: () => void }) {
             <Button onClick={() => setRemoving(undefined)}>Cancel</Button>
             <Button
               variant="primary"
-              onClick={() => {
-                if (!run({ kind: "delete-rule", id: removing.id }))
+              onClick={async () => {
+                if (!(await run({ kind: "delete-rule", id: removing.id })))
                   setRemoving(undefined);
               }}
             >

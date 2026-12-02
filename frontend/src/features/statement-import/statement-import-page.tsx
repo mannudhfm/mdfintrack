@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useAppSelector, useAppStore } from "@/app/store";
+import { pathPart, request, useRemoteWrite } from "@/app/financial-actions";
 import { EmptyState, FinanceDialog } from "@/components/common/finance-ui";
 import { Button } from "@/components/ui/button";
 import type { ImportBatch } from "@/features/financial/model";
@@ -11,6 +12,7 @@ import { ImportWizard } from "./import-wizard";
 function ImportHistory() {
   const data = useAppSelector((state) => state.financial.data);
   const store = useAppStore();
+  const remote = useRemoteWrite();
   const [query, setQuery] = useState("");
   const [account, setAccount] = useState("");
   const [from, setFrom] = useState("");
@@ -215,13 +217,21 @@ function ImportHistory() {
                     <Button onClick={() => setOpen(undefined)}>Cancel</Button>
                     <Button
                       variant="primary"
-                      onClick={() => {
-                        const issue = store.undoStatementImport(selected.id);
+                      disabled={remote.pending}
+                      onClick={async () => {
+                        const issue = await (store.mode === "private"
+                          ? remote.save(
+                              request(
+                                "imports/" + pathPart(selected.id) + "/undo",
+                                "POST",
+                              ),
+                            )
+                          : store.undoStatementImport(selected.id));
                         if (issue) setFailure(issue);
                         else setOpen(undefined);
                       }}
                     >
-                      Confirm undo
+                      {remote.pending ? "Undoing import…" : "Confirm undo"}
                     </Button>
                   </div>
                 </>
@@ -235,9 +245,41 @@ function ImportHistory() {
 
 export function StatementImportPage() {
   const store = useAppStore();
+  const remote = useRemoteWrite();
   return (
     <ImportWizard
-      commit={store.commitStatementImport}
+      commit={(selection, saved) => {
+        if (store.mode === "demo")
+          return store.commitStatementImport(selection);
+        const { key, name, ...spec } = selection.context;
+        void key;
+        void name;
+        const rows = selection.rows
+          .filter((row) => row.selected)
+          .map((row) => ({
+            rowId: row.rowId,
+            selected: true,
+            keepSeparate: row.keepSeparate,
+            date: row.date,
+            merchant: row.merchant,
+            description: row.description,
+            amount: row.amount,
+            type: row.type || undefined,
+            categoryId: row.categoryId || undefined,
+            subcategoryId: row.subcategoryId,
+            eventId: row.eventId,
+            counterpartId: row.counterpartId || undefined,
+            originalId: row.originalId || undefined,
+          }));
+        return remote.save(
+          request("imports/confirm", "POST", { spec, rows }),
+          undefined,
+          undefined,
+          (receipt) => {
+            if (receipt.id) saved?.(receipt.id);
+          },
+        );
+      }}
       history={<ImportHistory />}
     />
   );

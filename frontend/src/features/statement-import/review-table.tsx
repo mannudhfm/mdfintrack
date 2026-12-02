@@ -72,7 +72,7 @@ function ReviewEditor({
   const [draft, setDraft] = useState(row);
   const [learn, setLearn] = useState(false);
   const [issue, setIssue] = useState("");
-  const run = useFinancialCommand();
+  const run = useFinancialCommand(true);
   const accounts = data.accounts.filter(
     ({ archived, type }) => !archived && type !== "loan",
   );
@@ -93,7 +93,7 @@ function ReviewEditor({
     setDraft((value) => ({ ...value, ...change }));
     setIssue("");
   };
-  function save(e: FormEvent<HTMLFormElement>) {
+  async function save(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const next: ReviewRow = {
       ...draft,
@@ -108,7 +108,7 @@ function ReviewEditor({
       return;
     }
     if (learn && (next.type === "expense" || next.type === "income")) {
-      const error = run({
+      const saving = run({
         kind: "save-rule",
         rule: {
           id: nanoid(),
@@ -122,6 +122,7 @@ function ReviewEditor({
           active: true,
         },
       });
+      const error = saving instanceof Promise ? await saving : saving;
       if (error) {
         setIssue(error);
         return;
@@ -322,7 +323,7 @@ function ReviewEditor({
         )}
         <div className="dialog-actions">
           <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" type="submit">
+          <Button variant="primary" type="submit" disabled={run.pending}>
             Save correction
           </Button>
         </div>

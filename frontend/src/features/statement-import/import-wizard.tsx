@@ -3,6 +3,10 @@ import { nanoid } from "@reduxjs/toolkit";
 import { FileUp, ShieldCheck } from "lucide-react";
 import { Link, useBlocker, useBeforeUnload } from "react-router-dom";
 import { useAppSelector } from "@/app/store";
+import { financeApi, type ReviewResponse } from "@/app/finance-api";
+import { apiError } from "@/app/api";
+import { useWorkspaceData } from "@/app/workspace-context";
+import type { SaveResult } from "@/app/financial-actions";
 import {
   ConfirmAction,
   PageHeader,
@@ -52,12 +56,14 @@ export function ImportWizard({
   history,
   extractor = demoExtractor,
 }: {
-  commit: (request: ImportRequest) => string | undefined;
+  commit: (request: ImportRequest, saved?: (id: string) => void) => SaveResult;
   history?: ReactNode;
   extractor?: StatementExtractor;
 }) {
   const data = useAppSelector((state) => state.financial.data);
   const month = useAppSelector((state) => state.workspace.month);
+  const authenticated = Boolean(useWorkspaceData());
+  const [review] = financeApi.useReviewMutation();
   const [spec, setSpec] = useState<StatementSpec>(() => {
     const base = {
       institution: "SBI",
@@ -155,22 +161,45 @@ export function ImportWizard({
     setProcessing(true);
     setStep(1);
     let extracted: Extraction;
+    let server: ReviewResponse | undefined;
     try {
-      extracted = await extractor.extract(spec, controller.signal);
-    } catch {
+      if (authenticated) {
+        const reviewing = review(spec);
+        const abort = () => reviewing.abort();
+        controller.signal.addEventListener("abort", abort, { once: true });
+        try {
+          server = (await reviewing.unwrap()).data;
+          extracted =
+            server.state === "completed"
+              ? {
+                  state: "completed",
+                  key: server.context.key,
+                  name: server.context.name,
+                  rows: server.rows,
+                }
+              : server;
+        } finally {
+          controller.signal.removeEventListener("abort", abort);
+        }
+      } else extracted = await extractor.extract(spec, controller.signal);
+    } catch (error) {
       extracted = {
         state: "failed",
-        message:
-          "The demo extraction could not be completed. Retry or choose another fixture.",
+        message: authenticated
+          ? apiError(error).message
+          : "The demo extraction could not be completed. Retry or choose another fixture.",
       };
     }
     if (controller.signal.aborted) return;
     setProcessing(false);
     setResult(extracted);
     if (extracted.state === "completed") {
-      const review = makeReview(extracted, spec, data);
-      setContext(review.context);
-      setRows(review.rows);
+      const classified =
+        server?.state === "completed"
+          ? server
+          : makeReview(extracted, spec, data);
+      setContext(classified.context);
+      setRows(classified.rows);
       setCommitId(nanoid());
     } else {
       setContext(undefined);
@@ -203,15 +232,21 @@ export function ImportWizard({
           duplicateStatus(row, context, data, rows).status !== "Unique",
       ).length
     : 0;
-  function confirm() {
+  async function confirm() {
     if (busy.current || !context || !commitId) return;
     busy.current = true;
-    const error = commit({
-      context,
-      rows,
-      batchId: commitId,
-      importedAt: new Date().toISOString(),
-    });
+    const saving = commit(
+      {
+        context,
+        rows,
+        batchId: commitId,
+        importedAt: new Date().toISOString(),
+      },
+      setCommitId,
+    );
+    if (saving instanceof Promise) setProcessing(true);
+    const error = saving instanceof Promise ? await saving : saving;
+    setProcessing(false);
     if (error) {
       setIssue(error);
       busy.current = false;
@@ -232,7 +267,8 @@ export function ImportWizard({
         description="Review fictional statement movements before adding them to your ledger."
       >
         <span className="finance-tag demo-mode">
-          <ShieldCheck size={15} /> Demo Mode
+          <ShieldCheck size={15} />{" "}
+          {authenticated ? "Synthetic fixtures" : "Demo Mode"}
         </span>
         <Button onClick={() => setRules(true)}>Manage rules</Button>
       </PageHeader>
@@ -553,8 +589,8 @@ export function ImportWizard({
           />
           <div className="finance-actions">
             <Button onClick={() => move(3)}>Back to review</Button>
-            <Button variant="primary" onClick={confirm}>
-              Confirm import
+            <Button variant="primary" onClick={confirm} disabled={processing}>
+              {processing ? "Saving import…" : "Confirm import"}
             </Button>
           </div>
         </section>

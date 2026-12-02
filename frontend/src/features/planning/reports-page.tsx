@@ -11,6 +11,9 @@ import {
   YAxis,
 } from "recharts";
 import { useAppSelector } from "@/app/store";
+import { financeApi } from "@/app/finance-api";
+import { apiError } from "@/app/api";
+import { useWorkspaceData } from "@/app/workspace-context";
 import {
   EmptyState,
   PageHeader,
@@ -69,11 +72,37 @@ export function ReportsPage() {
     dateSchema.safeParse(range.from).success &&
     dateSchema.safeParse(range.to).success &&
     range.from <= range.to;
-  const report = valid
-    ? makeReport(type, data, range, filters, today)
-    : undefined;
+  const authenticated = Boolean(useWorkspaceData());
+  const params = {
+    type,
+    period,
+    month,
+    from: period === "Custom" ? range.from : undefined,
+    to: period === "Custom" ? range.to : undefined,
+    scope: filters.scope,
+    transactionType: filters.type || undefined,
+    account: filters.account || undefined,
+    category: filters.category || undefined,
+    subcategory: filters.subcategory || undefined,
+    event: filters.event || undefined,
+  };
+  const official = financeApi.useReportQuery(params, {
+    skip: !valid || !authenticated,
+  });
+  const [csv, csvState] = financeApi.useReportCsvMutation();
+  const [csvRows, rowsState] = financeApi.useTransactionsCsvMutation();
+  const [exportIssue, setExportIssue] = useState("");
+  const report = authenticated
+    ? official.currentData?.data.report
+    : valid
+      ? makeReport(type, data, range, filters, today)
+      : undefined;
   const entries = valid ? reportTransactions(data, range, filters) : [];
-  const insights = valid ? reportInsights(data, entries, range) : [];
+  const insights = authenticated
+    ? (official.currentData?.data.insights ?? [])
+    : valid
+      ? reportInsights(data, entries, range)
+      : [];
   const category = data.categories.find(({ id }) => id === filters.category);
   const filterLegends = [
     data.accounts.find(({ id }) => id === filters.account)?.name,
@@ -101,6 +130,14 @@ export function ReportsPage() {
     setFilters((old) => ({ ...old, [key]: value }));
   return (
     <div className="finance-page reports-page">
+      {official.isFetching && <p role="status">Loading report…</p>}
+      {official.isError && (
+        <p role="alert">
+          {apiError(official.error).message}{" "}
+          <Button onClick={() => void official.refetch()}>Retry</Button>
+        </p>
+      )}
+      {exportIssue && <p role="alert">{exportIssue}</p>}
       <PageHeader
         title="Reports & Insights"
         description="Review spending, cash movement and commitments from your tracked ledger."
@@ -247,38 +284,69 @@ export function ReportsPage() {
         </div>
         <div className="finance-actions">
           <Button
-            disabled={!report}
-            onClick={() =>
-              report &&
-              downloadLocal(
-                filename + ".csv",
-                csvText([
-                  [
-                    "Label",
-                    "Date",
-                    ...report.columns.map((value) => value + " (INR)"),
-                  ],
-                  ...report.rows.map((row) => [
-                    row.label,
-                    row.date ?? "",
-                    ...row.values.map((value) => value / 100),
+            disabled={!report || csvState.isLoading}
+            onClick={async () => {
+              if (authenticated) {
+                setExportIssue("");
+                try {
+                  downloadLocal(
+                    filename + ".csv",
+                    await csv(params).unwrap(),
+                    "text/csv;charset=utf-8",
+                  );
+                } catch (error) {
+                  setExportIssue(apiError(error).message);
+                }
+                return;
+              }
+              if (report)
+                downloadLocal(
+                  filename + ".csv",
+                  csvText([
+                    [
+                      "Label",
+                      "Date",
+                      ...report.columns.map((value) => value + " (INR)"),
+                    ],
+                    ...report.rows.map((row) => [
+                      row.label,
+                      row.date ?? "",
+                      ...row.values.map((value) => value / 100),
+                    ]),
                   ]),
-                ]),
-                "text/csv;charset=utf-8",
-              )
-            }
+                  "text/csv;charset=utf-8",
+                );
+            }}
           >
             Export report CSV
           </Button>
           <Button
-            disabled={!entries.length}
-            onClick={() =>
-              downloadLocal(
-                "transactions-" + range.from + "_" + range.to + ".csv",
-                transactionCSV(entries),
-                "text/csv;charset=utf-8",
-              )
+            disabled={
+              (authenticated ? !report : !entries.length) || rowsState.isLoading
             }
+            onClick={async () => {
+              setExportIssue("");
+              try {
+                downloadLocal(
+                  "transactions-" + range.from + "_" + range.to + ".csv",
+                  authenticated
+                    ? await csvRows({
+                        from: range.from,
+                        to: range.to,
+                        scope: filters.scope,
+                        type: filters.type || undefined,
+                        account: params.account,
+                        category: params.category,
+                        subcategory: params.subcategory,
+                        event: params.event,
+                      }).unwrap()
+                    : transactionCSV(entries),
+                  "text/csv;charset=utf-8",
+                );
+              } catch (error) {
+                setExportIssue(apiError(error).message);
+              }
+            }}
           >
             Export transactions CSV
           </Button>

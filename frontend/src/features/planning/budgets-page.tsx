@@ -9,7 +9,11 @@ import {
   Tooltip,
   XAxis,
 } from "recharts";
-import { useAppSelector, useAppStore } from "@/app/store";
+import { useAppSelector } from "@/app/store";
+import { request, pathPart, usePlanningCommit } from "@/app/financial-actions";
+import { financeApi } from "@/app/finance-api";
+import { useWorkspaceData } from "@/app/workspace-context";
+
 import { Button } from "@/components/ui/button";
 import {
   ConfirmAction,
@@ -30,7 +34,7 @@ import { field, paise, put, upsert } from "./helpers";
 export function BudgetsPage() {
   const data = useAppSelector((state) => state.financial.data),
     month = useAppSelector((state) => state.workspace.month),
-    store = useAppStore();
+    commit = usePlanningCommit();
   const [form, setForm] = useState<"monthly" | "allocation" | CategoryBudget>();
   const [category, setCategory] = useState("");
   const [confirm, setConfirm] = useState<
@@ -38,7 +42,9 @@ export function BudgetsPage() {
   >();
   const [inspect, setInspect] = useState<CategoryBudget>();
   const [error, setError] = useState("");
-  const current = budgetOverview(data, month);
+  const authenticated = Boolean(useWorkspaceData());
+  const budget = financeApi.useBudgetsQuery(month, { skip: !authenticated });
+  const current = budget.currentData?.data ?? budgetOverview(data, month);
   const previous = offsetPeriod(month, -1),
     source = data.planning.budgets.find((row) => row.month === previous);
   const inspected = current.rows.find(
@@ -53,8 +59,18 @@ export function BudgetsPage() {
       actual: budgetOverview(data, row.month).actual,
     }));
   const edit = typeof form === "object" ? form : undefined;
-  function confirmChanges() {
-    const issue = store.commitPlanning((state) => {
+  async function confirmChanges() {
+    if (!confirm) return;
+    const route = "budgets/" + month;
+    const next =
+      confirm === "copy" || confirm === "copy allocations"
+        ? request(route + "/copy", "POST", {
+            allocationsOnly: confirm === "copy allocations",
+          })
+        : confirm === "remove"
+          ? request(route, "DELETE")
+          : request(route + "/allocations/" + pathPart(confirm.id), "DELETE");
+    const saving = commit(next, (state) => {
       const plan = state.planning;
       if ((confirm === "copy" || confirm === "copy allocations") && source)
         return {
@@ -112,8 +128,9 @@ export function BudgetsPage() {
         message: "Allocation removed.",
       };
     });
+    const issue = saving instanceof Promise ? await saving : saving;
     setError(issue ?? "");
-    setConfirm(undefined);
+    if (!issue) setConfirm(undefined);
   }
   return (
     <div className="finance-page">
@@ -346,23 +363,31 @@ export function BudgetsPage() {
           }
           description={monthLabel(month) + " · Regular expenses"}
           onClose={() => setForm(undefined)}
-          onSave={(f) => {
+          onSave={(f, revision) => {
             const amount = paise(f, "amount");
             if (amount === null) return "Enter a valid INR amount.";
-            return store.commitPlanning((state) => ({
-              data: {
-                ...state,
-                planning: {
-                  ...state.planning,
-                  budgets: put(
-                    state.planning.budgets,
-                    { month, amount, warning: Number(field(f, "warning")) },
-                    (row) => row.month === month,
-                  ),
+            return commit(
+              request("budgets", "POST", {
+                month,
+                amount,
+                warning: Number(field(f, "warning")),
+              }),
+              (state) => ({
+                data: {
+                  ...state,
+                  planning: {
+                    ...state.planning,
+                    budgets: put(
+                      state.planning.budgets,
+                      { month, amount, warning: Number(field(f, "warning")) },
+                      (row) => row.month === month,
+                    ),
+                  },
                 },
-              },
-              message: "Monthly budget saved.",
-            }));
+                message: "Monthly budget saved.",
+              }),
+              revision,
+            );
           }}
         >
           <label>
@@ -395,25 +420,39 @@ export function BudgetsPage() {
           title={edit ? "Edit category allocation" : "Add category allocation"}
           description="A subcategory limit sits within its parent when both exist."
           onClose={() => setForm(undefined)}
-          onSave={(f) => {
+          onSave={(f, revision) => {
             const amount = paise(f, "amount");
             if (amount === null) return "Enter a valid INR amount.";
-            return store.commitPlanning((state) => ({
-              data: {
-                ...state,
-                planning: {
-                  ...state.planning,
-                  categoryBudgets: upsert(state.planning.categoryBudgets, {
-                    id: edit?.id ?? nanoid(),
-                    month,
-                    categoryId: category,
-                    subcategoryId: field(f, "sub") || undefined,
-                    amount,
-                  }),
+            const route = "budgets/" + month + "/allocations";
+            const body = {
+              categoryId: category,
+              subcategoryId: field(f, "sub") || undefined,
+              amount,
+            };
+            return commit(
+              request(
+                edit ? route + "/" + pathPart(edit.id) : route,
+                edit ? "PATCH" : "POST",
+                body,
+              ),
+              (state) => ({
+                data: {
+                  ...state,
+                  planning: {
+                    ...state.planning,
+                    categoryBudgets: upsert(state.planning.categoryBudgets, {
+                      id: edit?.id ?? nanoid(),
+                      month,
+                      categoryId: category,
+                      subcategoryId: field(f, "sub") || undefined,
+                      amount,
+                    }),
+                  },
                 },
-              },
-              message: "Allocation saved.",
-            }));
+                message: "Allocation saved.",
+              }),
+              revision,
+            );
           }}
         >
           <label>

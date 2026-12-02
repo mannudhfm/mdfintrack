@@ -1,0 +1,53 @@
+# Signed-in MD FinTrack
+
+Use one browser origin for the app and its API. For the local setup, start PostgreSQL, start Express with `AUTH_ORIGIN=http://127.0.0.1:5173`, then start Vite. Open `http://127.0.0.1:5173`. Vite forwards `/api` to the loopback backend and preserves the browser's Origin. [Local development](LOCAL_DEVELOPMENT.md)
+
+## Routes and data sources
+
+| Route                                                             | Purpose                                                                     |
+| ----------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| `/login`, `/register`                                             | Sign in, register a personal workspace, or enter the demo                   |
+| `/`                                                               | Signed-in dashboard                                                         |
+| `/transactions`, `/accounts`, `/categories`, `/monthly-expenses`  | Core ledger tools                                                           |
+| `/events`, `/events/:eventId`, `/import`                          | Event workspaces and synthetic statement import                             |
+| `/budgets`, `/recurring`, `/goals`, `/loans/:loanId?`, `/reports` | Planning and reporting                                                      |
+| `/settings`, `/settings/security`                                 | Preferences, migration, backup and restore, password and session management |
+| `/demo` and its child routes                                      | Browser-local demo with its own ledger and reset control                    |
+
+The route gate loads the current session and verifies that the workspace matches it before mounting the private shell. A signed-out request goes to sign-in with a screened internal return path. Expiration clears private state and shows a distinct sign-in message. A connectivity error offers retry or explicit demo navigation. Switching modes opens a separate document and store. Starting or resetting the demo never writes to PostgreSQL.
+
+## Client architecture
+
+`src/app/api.ts` configures the RTK Query base API. `finance-api.ts` adds financial endpoints and dependency tags. The browser obtains signed CSRF tokens from the backend and holds them in memory. A mutation rejected for CSRF can bootstrap once and repeat. There is no automatic retry for an uncertain financial write. The same logical submission retains its idempotency key and original request in memory until a definitive outcome. A stale revision refreshes affected queries and prompts the user to reopen the editor.
+
+An authorized read-only projection supplies accounts, categories, and relationships to the existing presentation components. The transactions route requests the reference projection without ledger rows. PostgreSQL provides filtered pages, counts, totals, and the linked refund records needed in the UI. The dashboard, account positions and history, budgets, monthly totals, reports, and CSV use dedicated API queries.
+
+| Mutation                             | Views invalidated when affected                                                   |
+| ------------------------------------ | --------------------------------------------------------------------------------- |
+| Ledger and linked posting operations | Projection, ledger pages, accounts, dashboard, monthly expenses, budgets, reports |
+| Budgets                              | Projection, dashboard, budgets, reports                                           |
+| Preferences                          | Settings, projection, dashboard, budgets, reports                                 |
+| Merchant rules                       | Projection for future reviews                                                     |
+| Migration or restore                 | Projection and all ledger-derived views                                           |
+
+The HTTP-only cookie is the session authority. The service worker bypasses `/api`. The shell's precache contains static files. Private responses use `Cache-Control: no-store`, and private data is not saved to the browser ledger. Sign-out, expiry, or a session change aborts in-flight work and resets query state. Same-origin tabs receive a session-change signal without credentials. While offline, private mutations are blocked and the demo remains separately available.
+
+## Manual walkthrough
+
+1. Visit a protected route while signed out. Register with fictional details, then reload the route. The workspace starts with starter categories and an empty ledger. Under **Settings → Account and security**, try changing a password, listing sessions, and revoking a second session. Sign out and revisit the private URL.
+2. Create a bank account and post an expense. Verify the dashboard, account position, and filtered transaction history. Open a second session and confirm it sees the posting. Use a distinct account to confirm workspace isolation.
+3. Open **Explore demo** and load its dashboard. Return to an eligible empty signed-in workspace. Under **Settings → Workspace data**, download the browser copy and preview migration. Inspect the destination and counts before confirming. Repeat the operation to verify replay handling. The browser dataset remains available.
+4. For November 2026, check ₹85,000 income, ₹50,500 total expenses, ₹34,500 surplus, and ₹6,500 remaining budget. Post a ₹500 regular food expense dated in November. Check ₹51,000 expenses, ₹34,000 surplus, and ₹6,000 remaining. Use the transaction filter and account details to locate the posting.
+5. Test a transfer between asset accounts, a credit card repayment, and a partial refund. Check the balances, expense-category totals, and refund dependency checks. Edit an existing record in a second session while a form is open, then submit the older form and inspect the conflict message. Reopen the editor to review the latest data.
+6. Use the timed workflows in the README to exercise events and contributions, synthetic imports and undo, monthly budget copying, recurring payment matching, funded goals, loans, and report export. Use the signed-in routes to write to PostgreSQL. Check that loan calculations and reservations do not create ordinary expenses.
+7. Export a JSON workspace backup to a private location. Make a financial edit, select the original file, preview the replacement, and confirm with the current password. Compare the restored records and ensure the session remains active. Try a malformed JSON file and verify current records are unchanged.
+8. Open the production preview and wait for the service worker. In browser developer tools, go offline, reload the private route, and check the connection message. Open the demo offline. Inspect Cache Storage for static assets and confirm private API routes are absent.
+9. With the browser online and a transaction editor open, stop the local API with **Ctrl+C**. Submit the draft and verify the connectivity error. Reload, restart the API, and select **Try again**. Confirm the failed submission created no transaction and the demo data stayed intact.
+
+Backups are unencrypted. Restore changes only the current workspace's financial data and selected month. Authentication, membership, active sessions, and audit history remain intact. The backup import limit is 10 MB. Older backups can contain only source metadata that the original format captured.
+
+## Automated checks
+
+Run the standard frontend and backend tests plus `npm.cmd run test:integration --prefix backend` and `npm.cmd run test:browser --prefix backend`. Build the production frontend before running the browser suite. The browser runner uses the isolated PostgreSQL service and synthetic users. [Local development](LOCAL_DEVELOPMENT.md)
+
+The responsive suite checks 16 routes and the migration and restore dialogs at 320, 375, 768, 1024, 1440, and 1920 pixels in light and dark themes. It also exercises keyboard navigation at the smallest width. Safari and physical devices require separate verification.

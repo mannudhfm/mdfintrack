@@ -272,12 +272,12 @@ export function EventsPage() {
           description="Ledger history stays visible. Archived events are hidden from new expense selections."
           label="Archive event"
           onClose={() => setArchive(undefined)}
-          onConfirm={() => {
+          onConfirm={async () => {
             if (
-              !run({
+              !(await run({
                 kind: "save-event",
                 event: { ...archive, archived: true },
-              })
+              }))
             )
               setArchive(undefined);
           }}

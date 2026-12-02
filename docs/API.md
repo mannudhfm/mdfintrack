@@ -1,6 +1,6 @@
 # Phase 5C–5E REST API
 
-Run the backend locally and open [Swagger](http://127.0.0.1:5000/docs/) or the [OpenAPI document](http://127.0.0.1:5000/api/v1/openapi.json). The generated specification describes 89 operations across 68 paths, including methods, parameters, and input schemas. Both documentation endpoints are served in loopback development.
+Run the backend locally and open [Swagger](http://127.0.0.1:5000/docs/) or the [OpenAPI document](http://127.0.0.1:5000/api/v1/openapi.json). The generated specification covers 96 operations across 75 paths, with methods, parameters, and input schemas. Both documentation endpoints are served in loopback development.
 
 ## Endpoint inventory
 
@@ -27,6 +27,10 @@ Paths below use the `/api/v1` prefix. Braces indicate path parameters.
 | Settings              | `GET`, `PATCH /settings`                                                                                                                                                                                                                                |
 
 ## Request and accounting rules
+
+Phase 5F–5G adds `GET /workspace/view`, `GET /reports/transactions.csv`, `POST /auth/reauthenticate`, `GET /workspace/data/backup`, and `POST /workspace/data/{preview,migrate,restore}`. Set `ledger=omit` on the workspace view to retrieve references without ledger rows. Transaction list results include server totals and related refund records. Savings goal creation accepts an optional initial reservation in integer paise.
+
+Backup preview accepts the operation mode and JSON envelope, then returns a normalized fingerprint and workspace revision. Submit the same envelope and fingerprint with the preview's revision in `If-Match`. Migration checks the workspace's eligibility and records completed fingerprints. Restore requires a session authenticated within five minutes and writes all financial records atomically. The browser UI reauthenticates with the current password before confirming restore. [Full-stack walkthrough](FULL_STACK.md)
 
 - Keep the session cookie and send the exact configured `Origin` and `X-CSRF-Token` on writes, including registration and login. Use the new token returned after registration, login or password change. Refresh an expired token with `GET /auth/csrf`.
 - Financial JSON reads return `{ revision, data }` with a quoted workspace revision in `ETag`. Financial writes require that revision in `If-Match` and a unique 8–128 character `Idempotency-Key`. Retrying the same route, parameters, and validated input with the same key returns the recorded result with `Idempotency-Replayed: true`, even after the workspace advances. Changing the input while reusing the key returns HTTP 409. A new write with an old revision returns 412. Refresh before using a new key.

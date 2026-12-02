@@ -1,7 +1,9 @@
 import { nanoid } from "@reduxjs/toolkit";
 import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { useAppSelector, useAppStore } from "@/app/store";
+import { useAppSelector } from "@/app/store";
+import { request, pathPart, usePlanningCommit } from "@/app/financial-actions";
+
 import {
   EmptyState,
   PageHeader,
@@ -47,7 +49,7 @@ export function LoansPage() {
   const { loanId } = useParams();
   const data = useAppSelector((s) => s.financial.data),
     month = useAppSelector((s) => s.workspace.month),
-    store = useAppStore();
+    commit = usePlanningCommit();
   const [editor, setEditor] = useState<Loan | "new">(),
     [reversal, setReversal] = useState<LoanPayment>();
   const [payment, setPayment] = useState<{
@@ -418,7 +420,7 @@ export function LoansPage() {
           title={listed ? "Edit loan" : "Add loan"}
           description="Use opening principal for an existing loan. For new borrowing, enter zero and record a disbursement when funds arrive."
           onClose={() => setEditor(undefined)}
-          onSave={(f) => {
+          onSave={(f, revision) => {
             const parsed = loanSchema.safeParse({
               id: listed?.id ?? nanoid(),
               liabilityId: listed?.liabilityId ?? nanoid(),
@@ -440,13 +442,26 @@ export function LoansPage() {
             const balance = liability?.openingBalance ?? paise(f, "opening");
             if (!parsed.success || balance === null || balance < 0)
               return "Enter valid loan terms, amounts and dates.";
-            return store.commitPlanning((state) =>
-              saveLoan(
-                state,
-                parsed.data,
-                balance,
-                liability?.openingDate ?? field(f, "openingDate"),
+            const { id, liabilityId, ...terms } = parsed.data;
+            void liabilityId;
+            const openingDate =
+              liability?.openingDate ?? field(f, "openingDate");
+            return commit(
+              request(
+                listed ? "loans/" + pathPart(id) : "loans",
+                listed ? "PATCH" : "POST",
+                listed
+                  ? terms
+                  : { ...terms, openingBalance: balance, openingDate },
               ),
+              (state) =>
+                saveLoan(
+                  state,
+                  parsed.data,
+                  balance,
+                  liability?.openingDate ?? field(f, "openingDate"),
+                ),
+              revision,
             );
           }}
         >
@@ -622,24 +637,37 @@ export function LoansPage() {
           description="Confirm the actual principal, interest and fees from the lender before posting."
           onClose={() => setPayment(undefined)}
           label="Save payment"
-          onSave={(f) => {
+          onSave={(f, revision) => {
             const amount = (name: string) =>
               field(f, name) ? (paise(f, name) ?? NaN) : 0;
-            return store.commitPlanning((state) =>
-              recordLoanPayment(state, {
-                loanId: payment.loan.id,
-                kind: payment.kind,
-                due: field(f, "due") || undefined,
-                date: field(f, "date"),
-                accountId: field(f, "account"),
-                principal: amount("principal"),
-                interest: amount("interest"),
-                fee: amount("fee"),
-                categoryId: field(f, "category"),
-                notes: field(f, "notes"),
-                current: payment.current?.id,
-                match: match || undefined,
-              }),
+            const route = "loans/" + pathPart(payment.loan.id) + "/payments";
+            const body = {
+              kind: payment.kind,
+              due: field(f, "due") || undefined,
+              date: field(f, "date"),
+              accountId: field(f, "account"),
+              principal: amount("principal"),
+              interest: amount("interest"),
+              fee: amount("fee"),
+              categoryId: field(f, "category") || undefined,
+              notes: field(f, "notes"),
+              match: match || undefined,
+            };
+            return commit(
+              request(
+                payment.current
+                  ? route + "/" + pathPart(payment.current.id)
+                  : route,
+                payment.current ? "PATCH" : "POST",
+                body,
+              ),
+              (state) =>
+                recordLoanPayment(state, {
+                  ...body,
+                  loanId: payment.loan.id,
+                  current: payment.current?.id,
+                }),
+              revision,
             );
           }}
         >
@@ -786,8 +814,19 @@ export function LoansPage() {
           }
           onClose={() => setReversal(undefined)}
           label="Reverse payment"
-          onSave={() =>
-            store.commitPlanning((state) => reverseLoanPayment(state, reversal))
+          onSave={(_form, revision) =>
+            commit(
+              request(
+                "loans/" +
+                  pathPart(reversal.loanId) +
+                  "/payments/" +
+                  pathPart(reversal.id) +
+                  "/reverse",
+                "POST",
+              ),
+              (state) => reverseLoanPayment(state, reversal),
+              revision,
+            )
           }
         />
       )}

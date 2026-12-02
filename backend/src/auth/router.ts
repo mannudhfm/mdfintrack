@@ -53,7 +53,7 @@ const unauthorized = () =>
   new ApiError(401, "AUTH_REQUIRED", "Sign in to continue.");
 const denied = () =>
   new ApiError(401, "INVALID_CREDENTIALS", "Email or password is incorrect.");
-const categories = [
+export const starterCategories = [
   ["category-food-groceries", "Food & groceries", "expense"],
   ["category-transport", "Transport", "expense"],
   ["category-housing", "Housing", "expense"],
@@ -218,7 +218,7 @@ export function createAuth(
       });
       await tx.userPreference.create({ data: { user_id: user.id } });
       await tx.category.createMany({
-        data: categories.map(([id, name, kind]) => ({
+        data: starterCategories.map(([id, name, kind]) => ({
           id,
           name,
           kind,
@@ -306,6 +306,42 @@ export function createAuth(
     const { id, workspaceId, name, email } = principal(res);
     res.json({ user: { id, workspaceId, name, email } });
   });
+  const reauthBody = z.strictObject({
+    currentPassword: z.string().min(1).max(128),
+  });
+  router.post("/reauthenticate", async (req, res) => {
+    const actor = principal(res);
+    limit("password:" + actor.id, 5);
+    const { currentPassword } = input(reauthBody, req.body);
+    const user = await db.appUser.findUniqueOrThrow({
+      where: { id: actor.id },
+      select: { password_hash: true },
+    });
+    if (!(await argon2.verify(user.password_hash, currentPassword)))
+      throw denied();
+    const now = new Date();
+    await db.$transaction(async (tx) => {
+      const updated = await tx.session.updateMany({
+        where: {
+          id: actor.sessionId,
+          user_id: actor.id,
+          revoked_at: null,
+          expires_at: { gt: now },
+          idle_expires_at: { gt: now },
+        },
+        data: { authenticated_at: now },
+      });
+      if (!updated.count) throw unauthorized();
+      await audit(tx, res, "auth.reauthenticate", actor);
+    });
+    res.json({ authenticatedAt: now.toISOString() });
+  });
+  docs.add(
+    "/auth/reauthenticate",
+    "post",
+    "Confirm the current password before workspace replacement",
+    { private: true, csrf: true, body: reauthBody },
+  );
   router.post("/logout", async (_req, res) => {
     const actor = principal(res);
     await db.$transaction(async (tx) => {

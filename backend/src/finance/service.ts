@@ -21,7 +21,7 @@ import {
   defaultFinancialPreferences,
   type Dataset,
 } from "./domain.js";
-import { coreRows, workspaceRevision, type Tx } from "./rows.js";
+import { coreRows, workspaceRevision, type Row, type Tx } from "./rows.js";
 import { advancedRows, persistDataset } from "./advanced-rows.js";
 
 const revisionHeader = z
@@ -34,13 +34,25 @@ export const idField = z
   .string()
   .min(1)
   .max(160)
-  .regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]*$/);
+  .refine(
+    (value) =>
+      Boolean(value.trim()) &&
+      value !== "." &&
+      value !== ".." &&
+      !/[/\\?#]/.test(value) &&
+      ![...value].some(
+        (char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127,
+      ),
+  );
 export type Change =
   | {
       data: Dataset;
       message: string;
       result?: object;
       selectedMonth?: string | null;
+      replace?: boolean;
+      receiptSources?: Row[];
+      unchanged?: boolean;
       appearance?: {
         theme?: "system" | "light" | "dark";
         sidebar?: "expanded" | "collapsed";
@@ -48,11 +60,16 @@ export type Change =
     }
   | string;
 
-export async function snapshot(tx: Tx, workspace: string) {
+export async function snapshot(
+  tx: Tx,
+  workspace: string,
+  includeLedger = true,
+) {
   await assertWorkspaceMoney(tx, workspace);
   const { accounts, categories, transactions, preferences } = await coreRows(
     tx,
     workspace,
+    includeLedger,
   );
   const { receipts, planning, ...advanced } = await advancedRows(
     tx,
@@ -135,6 +152,62 @@ function ordered(value: unknown): unknown {
     );
   return value;
 }
+export function financialFingerprint(value: unknown) {
+  return createHash("sha256")
+    .update(JSON.stringify(ordered(value)))
+    .digest();
+}
+type ChangeContext = { tx: Tx; workspace: string; sessionId: string };
+
+async function replaceDataset(
+  tx: Tx,
+  workspace: string,
+  before: Awaited<ReturnType<typeof snapshot>>,
+  next: Dataset,
+  selectedMonth?: string | null,
+  receiptSources?: Row[],
+) {
+  // Detach the default account before removing any account rows.
+  await tx.workspacePreference.updateMany({
+    where: { workspace_id: workspace },
+    data: { default_account_id: null },
+  });
+  const preferences = {
+    ...before.data.planning.preferences,
+    defaultAccount: undefined,
+  };
+  const cleared: Dataset = {
+    accounts: [],
+    categories: [],
+    transactions: [],
+    events: [],
+    allocations: [],
+    vendors: [],
+    contributions: [],
+    merchantRules: [],
+    importBatches: [],
+    planning: {
+      budgets: [],
+      categoryBudgets: [],
+      recurring: [],
+      occurrences: [],
+      goals: [],
+      savings: [],
+      loans: [],
+      loanPayments: [],
+      preferences,
+    },
+  };
+  await persistDataset(tx, workspace, before, cleared);
+  await persistDataset(
+    tx,
+    workspace,
+    { data: cleared, receipts: [], month: before.month },
+    next,
+    selectedMonth,
+    receiptSources,
+  );
+}
 
 export async function mutate(
   db: PrismaClient,
@@ -142,7 +215,7 @@ export async function mutate(
   res: Response,
   operation: string,
   payload: unknown,
-  change: (data: Dataset) => Change,
+  change: (data: Dataset, context: ChangeContext) => Change | Promise<Change>,
   status = 200,
 ) {
   const key = input(keyHeader, req.get("Idempotency-Key"));
@@ -153,9 +226,7 @@ export async function mutate(
       "Provide the workspace revision in If-Match.",
     );
   const expected = input(revisionHeader, req.get("If-Match"));
-  const fingerprint = createHash("sha256")
-    .update(JSON.stringify(ordered([req.params, payload])))
-    .digest();
+  const fingerprint = financialFingerprint([req.params, payload]);
   const actor = principal(res);
   const workspace = actor.workspaceId;
   const output = await withWorkspaceWrite(
@@ -191,18 +262,32 @@ export async function mutate(
         );
       const previousState = await snapshot(tx, workspace);
       const { data } = previousState;
-      const outcome = change(data);
+      const outcome = await change(data, {
+        tx,
+        workspace,
+        sessionId: actor.sessionId,
+      });
       if (typeof outcome === "string") throw invalid(outcome);
       const next = input(datasetSchema, outcome.data),
         issue = datasetIssue(next);
       if (issue) throw invalid(issue);
-      await persistDataset(
-        tx,
-        workspace,
-        previousState,
-        next,
-        outcome.selectedMonth,
-      );
+      if (outcome.replace)
+        await replaceDataset(
+          tx,
+          workspace,
+          previousState,
+          next,
+          outcome.selectedMonth,
+          outcome.receiptSources,
+        );
+      else if (!outcome.unchanged)
+        await persistDataset(
+          tx,
+          workspace,
+          previousState,
+          next,
+          outcome.selectedMonth,
+        );
       if (outcome.appearance) {
         await tx.userPreference.upsert({
           where: { user_id: actor.id },
@@ -211,7 +296,7 @@ export async function mutate(
         });
       }
       const result = {
-        revision: revision + 1,
+        revision: revision + Number(!outcome.unchanged),
         message: outcome.message,
         ...outcome.result,
       };
@@ -237,9 +322,14 @@ export async function mutate(
           entity_id: typeof json.id === "string" ? json.id : undefined,
         },
       });
-      return { status, result: json, replayed: false };
+      return {
+        status,
+        result: json,
+        replayed: false,
+        unchanged: Boolean(outcome.unchanged),
+      };
     },
-    (result) => result.replayed,
+    (result) => result.replayed || result.unchanged === true,
   );
   if (output.replayed) res.set("Idempotency-Replayed", "true");
   res.status(output.status).json(output.result);

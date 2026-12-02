@@ -1,4 +1,6 @@
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useRef, useState, type FormEvent, type ReactNode } from "react";
+import type { SaveResult } from "@/app/financial-actions";
+import { useWorkspaceData } from "@/app/workspace-context";
 import { useAppDispatch, useAppSelector, selectMonth } from "@/app/store";
 import { FinanceDialog } from "@/components/common/finance-ui";
 import { MonthPicker } from "@/components/common/month-picker";
@@ -18,19 +20,42 @@ export function PlanningForm({
   title: string;
   description: string;
   onClose: () => void;
-  onSave: (values: FormData) => string | undefined;
+  onSave: (values: FormData, revision?: number) => SaveResult;
   children?: ReactNode;
   label?: string;
 }) {
   const [error, setError] = useState("");
-  function submit(event: FormEvent<HTMLFormElement>) {
+  const [pending, setPending] = useState(false);
+  const inFlight = useRef(false);
+  const revision = useRef(useWorkspaceData()?.revision);
+  async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const issue = onSave(new FormData(event.currentTarget));
-    if (issue) setError(issue);
-    else onClose();
+    if (inFlight.current) return;
+    const saving = onSave(new FormData(event.currentTarget), revision.current);
+    const asynchronous = saving instanceof Promise;
+    if (asynchronous) {
+      inFlight.current = true;
+      setPending(true);
+    }
+    try {
+      const issue = asynchronous ? await saving : saving;
+      if (issue) setError(issue);
+      else onClose();
+    } finally {
+      if (asynchronous) {
+        inFlight.current = false;
+        setPending(false);
+      }
+    }
   }
   return (
-    <FinanceDialog title={title} description={description} onClose={onClose}>
+    <FinanceDialog
+      title={title}
+      description={description}
+      onClose={() => {
+        if (!inFlight.current) onClose();
+      }}
+    >
       <form className="finance-form" onSubmit={submit}>
         {children}
         {error && (
@@ -39,9 +64,11 @@ export function PlanningForm({
           </p>
         )}
         <div className="dialog-actions">
-          <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" type="submit">
-            {label}
+          <Button onClick={onClose} disabled={pending}>
+            Cancel
+          </Button>
+          <Button variant="primary" type="submit" disabled={pending}>
+            {pending ? "Saving…" : label}
           </Button>
         </div>
       </form>

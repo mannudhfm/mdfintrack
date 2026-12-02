@@ -8,7 +8,7 @@ import { assertTestDatabase, testDatabaseUrl } from "./test-database.js";
 
 export const origin = "http://127.0.0.1:5000";
 export const demoPassword = "Fixture wallet password 24501";
-export function createApiFixture() {
+export function createApiFixture(configuredOrigin = origin) {
   const db = createDatabase(testDatabaseUrl(process.env.TEST_DATABASE_URL));
   const users = new Map<string, string>();
   const requests = new Set<string>();
@@ -18,7 +18,7 @@ export function createApiFixture() {
     development: true,
     auth: {
       db: db.prisma,
-      origin,
+      origin: configuredOrigin,
       secret: randomBytes(32).toString("hex"),
       secure: false,
     },
@@ -37,7 +37,7 @@ export function createApiFixture() {
     const bootstrap = await agent.get("/api/v1/auth/csrf").expect(200);
     const response = await agent
       .post("/api/v1/auth/register")
-      .set("Origin", origin)
+      .set("Origin", configuredOrigin)
       .set("X-CSRF-Token", bootstrap.body.csrfToken)
       .send({
         name: "Phase 5 test " + email.slice(0, 10),
@@ -149,5 +149,15 @@ export function createApiFixture() {
       await db.disconnect();
     }
   }
-  return { app, db, verify, register, close, recorded };
+  return {
+    app,
+    db,
+    verify,
+    register,
+    close,
+    recorded,
+    trackUser(user: { id: string; workspaceId: string }) {
+      users.set(user.id, user.workspaceId);
+    },
+  };
 }

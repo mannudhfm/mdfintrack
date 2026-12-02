@@ -3,9 +3,16 @@ import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vitest/config";
 
+const proxy = {
+  "/api": {
+    target: process.env.MDFINTRACK_API_TARGET ?? "http://127.0.0.1:5000",
+  },
+};
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
+  server: { host: "127.0.0.1", port: 5173, strictPort: true, proxy },
+  preview: { host: "127.0.0.1", port: 5173, strictPort: true, proxy },
   test: {
     environment: "jsdom",
     setupFiles: ["./src/test/setup.ts"],
@@ -21,6 +28,13 @@ export default defineConfig({
             return "react";
           if (/\/node_modules\/(recharts|d3-[^/]+|victory-vendor)\//.test(id))
             return "charts";
+          if (
+            /\/node_modules\/(@reduxjs\/toolkit|redux|redux-thunk|immer|reselect|react-redux)\//.test(
+              id,
+            )
+          )
+            return "state";
+          if (/\/node_modules\/zod\//.test(id)) return "validation";
         },
       },
     },

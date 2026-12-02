@@ -3,6 +3,10 @@ import { nanoid } from "@reduxjs/toolkit";
 import { Plus } from "lucide-react";
 import { Link } from "react-router-dom";
 import { useAppSelector, useFinancialCommand } from "@/app/store";
+import { financeApi } from "@/app/finance-api";
+import { apiError } from "@/app/api";
+import { useWorkspaceData } from "@/app/workspace-context";
+
 import {
   ConfirmAction,
   EmptyState,
@@ -38,13 +42,13 @@ function AccountForm({
   onClose: () => void;
 }) {
   const rows = useAppSelector((state) => state.financial.data.transactions);
-  const run = useFinancialCommand();
+  const run = useFinancialCommand(true);
   const [type, setType] = useState<AccountType>(current?.type ?? "bank");
   const [error, setError] = useState("");
   const hasHistory = Boolean(
     current && rows.some((row) => affectsAccount(row, current.id)),
   );
-  function save(event: FormEvent<HTMLFormElement>) {
+  async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const fields = new FormData(event.currentTarget);
     const value = (name: string) => String(fields.get(name) ?? "").trim();
@@ -76,7 +80,8 @@ function AccountForm({
       );
       return;
     }
-    const issue = run({ kind: "save-account", account: data.data });
+    const saving = run({ kind: "save-account", account: data.data });
+    const issue = saving instanceof Promise ? await saving : saving;
     if (issue) setError(issue);
     else onClose();
   }
@@ -225,7 +230,7 @@ function AccountForm({
         )}
         <div className="dialog-actions">
           <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" type="submit">
+          <Button variant="primary" type="submit" disabled={run.pending}>
             Save account
           </Button>
         </div>
@@ -239,15 +244,26 @@ export function AccountsPage() {
     (state) => state.financial.data,
   );
   const run = useFinancialCommand();
+  const authenticated = Boolean(useWorkspaceData());
+  const positions = financeApi.useAccountPositionsQuery(undefined, {
+    skip: !authenticated,
+  });
   const [form, setForm] = useState<Account | "new" | null>(null);
   const [details, setDetails] = useState<string>();
   const [archive, setArchive] = useState<Account | null>(null);
-  const balances = accounts
-    .filter(({ type }) => type !== "loan")
-    .map((account) => ({
-      account,
-      balance: summarizeAccount(account, transactions),
-    }));
+  const [historyPage, setHistoryPage] = useState(1);
+  const history = financeApi.useAccountHistoryQuery(
+    { id: details ?? "", page: historyPage },
+    { skip: !authenticated || !details },
+  );
+  const balances = (
+    authenticated
+      ? (positions.currentData?.data ?? [])
+      : accounts.map((account) => ({
+          account,
+          balance: summarizeAccount(account, transactions),
+        }))
+  ).filter(({ account }) => account.type !== "loan");
   const active = balances.filter(({ account }) => !account.archived);
   const cash = active.reduce(
     (sum, { account, balance }) =>
@@ -264,12 +280,21 @@ export function AccountsPage() {
     <div className="finance-page">
       <PageHeader
         title="Accounts"
-        description="Track available balances, credit, and movements across your demo accounts."
+        description="Track available balances, credit, and account movements."
       >
         <Button variant="primary" onClick={() => setForm("new")}>
           <Plus size={17} /> Add account
         </Button>
       </PageHeader>
+      {authenticated && positions.isFetching && (
+        <p role="status">Loading account balances…</p>
+      )}
+      {positions.isError && (
+        <p role="alert">
+          {apiError(positions.error).message}{" "}
+          <Button onClick={() => void positions.refetch()}>Retry</Button>
+        </p>
+      )}
       <SummaryCards
         items={[
           { label: "Available cash and bank", value: inr(cash) },
@@ -345,7 +370,12 @@ export function AccountsPage() {
                   </dl>
                 )}
                 <div className="finance-actions">
-                  <Button onClick={() => setDetails(account.id)}>
+                  <Button
+                    onClick={() => {
+                      setDetails(account.id);
+                      setHistoryPage(1);
+                    }}
+                  >
                     Details
                   </Button>
                   <Button onClick={() => setForm(account)}>Edit</Button>
@@ -383,22 +413,24 @@ export function AccountsPage() {
         <div className="panel">
           <EmptyState
             title="No accounts yet"
-            description="Add a demo account to start recording transactions."
+            description="Add an account to start recording transactions."
           />
         </div>
       )}
-      <section className="panel finance-demo">
-        <div>
-          <h2>Browser demo data</h2>
-          <p>
-            Financial changes are stored in this browser. Use fictional
-            information only.
-          </p>
-        </div>
-        <Button asChild>
-          <Link to="/settings">Manage demo data in Settings</Link>
-        </Button>
-      </section>
+      {!authenticated && (
+        <section className="panel finance-demo">
+          <div>
+            <h2>Browser demo data</h2>
+            <p>
+              Financial changes are stored in this browser. Use fictional
+              information only.
+            </p>
+          </div>
+          <Button asChild>
+            <Link to="/settings">Manage demo data in Settings</Link>
+          </Button>
+        </section>
+      )}
       {opened && !form && (
         <FinanceDialog
           drawer
@@ -477,12 +509,39 @@ export function AccountsPage() {
             )}
           </div>
           <h3>Recent activity</h3>
+          {history.isFetching && <p role="status">Loading history…</p>}
+          {history.isError && (
+            <p role="alert">{apiError(history.error).message}</p>
+          )}
           <TransactionList
-            rows={transactions
-              .filter((row) => affectsAccount(row, opened.account.id))
-              .sort((a, b) => b.date.localeCompare(a.date))
-              .slice(0, 8)}
+            rows={
+              authenticated
+                ? (history.currentData?.data.items ?? [])
+                : transactions
+                    .filter((row) => affectsAccount(row, opened.account.id))
+                    .sort((a, b) => b.date.localeCompare(a.date))
+                    .slice(0, 8)
+            }
           />
+          {authenticated && (
+            <div className="finance-inline">
+              <Button
+                disabled={historyPage === 1}
+                onClick={() => setHistoryPage(historyPage - 1)}
+              >
+                Previous
+              </Button>
+              <Button
+                disabled={
+                  historyPage >=
+                  (history.currentData?.data.pagination.totalPages ?? 1)
+                }
+                onClick={() => setHistoryPage(historyPage + 1)}
+              >
+                Next
+              </Button>
+            </div>
+          )}
           <Button asChild>
             <Link
               to={
@@ -506,12 +565,14 @@ export function AccountsPage() {
           description="The account will be hidden from new transaction forms. You can restore it later."
           label="Archive account"
           onClose={() => setArchive(null)}
-          onConfirm={() => {
-            run({
-              kind: "save-account",
-              account: { ...archive, archived: true },
-            });
-            setArchive(null);
+          onConfirm={async () => {
+            if (
+              !(await run({
+                kind: "save-account",
+                account: { ...archive, archived: true },
+              }))
+            )
+              setArchive(null);
           }}
         />
       )}

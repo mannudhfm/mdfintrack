@@ -4,14 +4,16 @@ import {
   type PayloadAction,
 } from "@reduxjs/toolkit";
 import { useDispatch, useSelector, useStore } from "react-redux";
+import { useContext } from "react";
+import { workspaceApi, securityReducer } from "./api";
+import { WorkspaceData } from "./workspace-context";
+import { forgetWorkspaceRequests } from "./financial-actions";
 import { latestMonth, selectableMonths } from "@/mocks/ledger";
 import { readPreference } from "@/features/theme/preferences";
 import {
-  execute,
   commitDurable,
   financialReducer,
   storageStatus,
-  type FinancialCommand,
   type FinancialState,
 } from "@/features/financial/state";
 import {
@@ -31,6 +33,7 @@ import {
 } from "@/features/statement-import/import-commands";
 import type { ImportRequest } from "@/features/statement-import/import-review";
 import { createDemoDataset } from "@/features/financial/seed";
+import { defaultFinancialPreferences } from "@/features/financial/planning-seed";
 import { resolveTheme, type ThemeChoice } from "@/features/theme/preferences";
 
 const workspace = createSlice({
@@ -76,26 +79,64 @@ const workspace = createSlice({
 export const { selectMonth, setSidebar, setTheme, toggleTheme, toggleSidebar } =
   workspace.actions;
 export function createAppStore(
-  repository: FinancialRepository = financialRepository(),
+  repository: FinancialRepository | null = financialRepository(),
 ) {
-  const restored = repository.load();
+  const restored = repository?.load();
   const settings = workspace.getInitialState();
   const financial: FinancialState = {
-    data: restored.data,
+    data: restored?.data ?? {
+      accounts: [],
+      categories: [],
+      transactions: [],
+      events: [],
+      allocations: [],
+      vendors: [],
+      contributions: [],
+      merchantRules: [],
+      importBatches: [],
+      planning: {
+        budgets: [],
+        categoryBudgets: [],
+        recurring: [],
+        occurrences: [],
+        goals: [],
+        savings: [],
+        loans: [],
+        loanPayments: [],
+        preferences: defaultFinancialPreferences,
+      },
+    },
     revision: 0,
-    storageIssue: restored.issue,
-    storageBlocked: restored.blocked,
+    storageIssue: restored?.issue,
+    storageBlocked: restored?.blocked,
   };
   const store = configureStore({
-    reducer: { workspace: workspace.reducer, financial: financialReducer },
+    reducer: {
+      workspace: workspace.reducer,
+      financial: financialReducer,
+      security: securityReducer,
+      [workspaceApi.reducerPath]: workspaceApi.reducer,
+    },
+    middleware: (getDefault) => getDefault().concat(workspaceApi.middleware),
+    devTools: Boolean(repository) && import.meta.env.DEV,
     preloadedState: {
-      workspace: { ...settings, month: restored.month ?? settings.month },
+      workspace: {
+        ...settings,
+        month:
+          restored?.month ??
+          (repository
+            ? settings.month
+            : new Date()
+                .toLocaleDateString("sv-SE", { timeZone: "Asia/Kolkata" })
+                .slice(0, 7)),
+      },
       financial,
     },
   });
-  let revision = restored.initialized ? 0 : -1;
-  let month = restored.initialized ? store.getState().workspace.month : "";
+  let revision = restored?.initialized ? 0 : -1;
+  let month = restored?.initialized ? store.getState().workspace.month : "";
   function persist() {
+    if (!repository) return;
     const state = store.getState();
     if (
       state.financial.storageBlocked ||
@@ -108,13 +149,26 @@ export function createAppStore(
     if (issue !== state.financial.storageIssue)
       store.dispatch(storageStatus(issue));
   }
-  store.subscribe(persist);
-  persist();
+  if (repository) {
+    store.subscribe(persist);
+    persist();
+  } else {
+    let epoch = store.getState().security.epoch;
+    store.subscribe(() => {
+      const current = store.getState().security.epoch;
+      if (current !== epoch) {
+        epoch = current;
+        forgetWorkspaceRequests(store);
+      }
+    });
+  }
   function durable(
     result: ImportChange | string,
     planning = false,
     replacementMonth?: string,
   ) {
+    if (!repository)
+      return "Connect to the authorized workspace to save financial changes.";
     if (typeof result === "string") return result;
     const state = store.getState();
     if (state.financial.storageBlocked && !replacementMonth)
@@ -135,6 +189,7 @@ export function createAppStore(
     return undefined;
   }
   return Object.assign(store, {
+    mode: repository ? ("demo" as const) : ("private" as const),
     restoreFinancialData: (snapshot: Dataset, selectedMonth: string) => {
       const parsed = datasetSchema.safeParse(snapshot);
       if (!parsed.success || !monthSchema.safeParse(selectedMonth).success)
@@ -181,17 +236,23 @@ export const useAppStore =
   useStore.withTypes<ReturnType<typeof createAppStore>>();
 export const useAppDispatch =
   useDispatch.withTypes<ReturnType<typeof createAppStore>["dispatch"]>();
-export const useAppSelector =
-  useSelector.withTypes<
-    ReturnType<ReturnType<typeof createAppStore>["getState"]>
-  >();
-
-export function useFinancialCommand() {
-  const dispatch = useAppDispatch();
-  return (command: FinancialCommand) =>
-    dispatch((send, getState) => {
-      send(execute(command));
-      const notice = getState().financial.notice;
-      return notice?.error ? notice.message : undefined;
-    });
+type RootState = ReturnType<ReturnType<typeof createAppStore>["getState"]>;
+export function useAppSelector<T>(selector: (state: RootState) => T): T {
+  const view = useContext(WorkspaceData);
+  return useSelector((state: RootState) =>
+    selector(
+      view
+        ? {
+            ...state,
+            financial: {
+              ...state.financial,
+              data: view.dataset,
+              revision: view.revision,
+            },
+          }
+        : state,
+    ),
+  );
 }
+
+export { useFinancialCommand } from "./financial-actions";

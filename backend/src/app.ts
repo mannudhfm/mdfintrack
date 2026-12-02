@@ -10,6 +10,7 @@ import { errorHandler } from "./http/errors.js";
 import { apiDocs } from "./http/openapi.js";
 import { coreApi } from "./finance/core.js";
 import { advancedApi } from "./finance/advanced.js";
+import { workspaceDataApi } from "./finance/workspace-data.js";
 
 export function createApp({
   checkDatabase,
@@ -73,6 +74,7 @@ export function createApp({
       : "mdft_session";
     const middleware = createAuth(auth.db, auth, docs);
     app.use("/api/v1/auth", express.json({ limit: "12kb" }), middleware.router);
+    app.use("/api/v1", workspaceDataApi(auth.db, middleware, docs));
     app.use(
       "/api/v1",
       express.json({ limit: "128kb" }),

@@ -1,16 +1,10 @@
-import { migrateV1, migrateV2, restoreDataset } from "./integrity";
+import { migrateSavedDataset, STORAGE_VERSION } from "./saved-dataset";
 import { createDemoDataset } from "./seed";
 import { monthSchema, type Dataset } from "./model";
 
 export const STORAGE_KEY = "mdft-finance";
-export const STORAGE_VERSION = 3;
+export { migrateSavedDataset, STORAGE_VERSION } from "./saved-dataset";
 type FinanceStorage = Pick<Storage, "getItem" | "setItem">;
-export function migrateSavedDataset(version: unknown, data: unknown) {
-  if (version === 1) return migrateV1(data);
-  if (version === 2) return migrateV2(data);
-  if (version === STORAGE_VERSION) return restoreDataset(data);
-  return null;
-}
 export type RestoreResult = {
   data: Dataset;
   month?: string;

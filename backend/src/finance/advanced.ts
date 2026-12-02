@@ -845,10 +845,35 @@ export function advancedApi(db: PrismaClient, guards: Guards, docs: ApiDocs) {
     "post",
     "/savings",
     "Create a savings goal",
-    goalBody,
-    (data, body) => {
+    goalBody.extend({ initial: moneySchema.min(1).optional() }),
+    (data, { initial, ...body }) => {
       const goal = { ...body, id: body.id ?? randomUUID() };
       noDuplicate(data.planning.goals, goal.id);
+      if (initial) {
+        if (!goal.linkedAccountId)
+          return "Choose a linked account for the initial allocation.";
+        return result(
+          allocateSavings(
+            {
+              ...data,
+              planning: {
+                ...data.planning,
+                goals: [...data.planning.goals, goal],
+              },
+            },
+            {
+              id: randomUUID(),
+              goalId: goal.id,
+              accountId: goal.linkedAccountId,
+              amount: initial,
+              date: goal.start,
+              kind: "reserve",
+              notes: "Initial allocation",
+            },
+          ),
+          { id: goal.id },
+        );
+      }
       return plan(
         data,
         "goals",

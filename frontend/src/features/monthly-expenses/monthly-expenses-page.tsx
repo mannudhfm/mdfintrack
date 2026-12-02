@@ -16,6 +16,10 @@ import {
   YAxis,
 } from "recharts";
 import { selectMonth, useAppDispatch, useAppSelector } from "@/app/store";
+import { financeApi } from "@/app/finance-api";
+import { apiError } from "@/app/api";
+import { useWorkspaceData } from "@/app/workspace-context";
+
 import {
   EmptyState,
   FinanceIcon,
@@ -221,6 +225,12 @@ export function MonthlyExpensesPage() {
       dateSchema.safeParse(dates.to).success &&
       dates.from <= dates.to);
   const range = custom ? dates : monthRange(month);
+  const authenticated = Boolean(useWorkspaceData());
+  const request = financeApi.useMonthlyQuery(
+    custom ? { ...range, scope } : { month, scope },
+    { skip: !authenticated || !valid },
+  );
+  const official = request.currentData?.data;
   const anchor = valid ? range.to.slice(0, 7) : month;
   const previousMonth = offsetPeriod(month, -1);
   const priorRange = valid
@@ -234,10 +244,14 @@ export function MonthlyExpensesPage() {
   const contributions = contributionIncome(entries);
   const prior = valid ? withinRange(ledger, priorRange) : [];
   const full = summarizeLedger(entries, index);
-  const summary = summarizeLedger(entries, index, scope);
-  const before = summarizeLedger(prior, index, scope);
-  const categories = totalsByCategory(entries, index, scope);
-  const previousCategories = totalsByCategory(prior, index, scope);
+  const summary = official?.totals ?? summarizeLedger(entries, index, scope);
+  const before = official?.prior ?? summarizeLedger(prior, index, scope);
+  const categories = official
+    ? new Map(official.categories.map((row) => [row.id, row]))
+    : totalsByCategory(entries, index, scope);
+  const previousCategories = official
+    ? new Map(official.priorCategories.map((row) => [row.id, row]))
+    : totalsByCategory(prior, index, scope);
   const byCategory = data.categories
     .flatMap((category) => {
       const current = categories.get(category.id);
@@ -310,6 +324,15 @@ export function MonthlyExpensesPage() {
 
   return (
     <div className="finance-page">
+      {authenticated && request.isError && (
+        <p role="alert">
+          {apiError(request.error).message}{" "}
+          <Button onClick={() => void request.refetch()}>Retry</Button>
+        </p>
+      )}
+      {authenticated && request.isFetching && (
+        <p role="status">Loading monthly report…</p>
+      )}
       <PageHeader
         title="Monthly Expenses"
         description="See where spending goes and how it changes over time."
@@ -465,7 +488,7 @@ export function MonthlyExpensesPage() {
             <div className="panel">
               <EmptyState
                 title="No transactions in this period"
-                description="Choose another period or add a demo transaction."
+                description="Choose another period or add a transaction."
               >
                 <Button onClick={() => setAdd(true)}>Add transaction</Button>
               </EmptyState>

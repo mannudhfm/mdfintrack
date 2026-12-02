@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import {
   Banknote,
   Car,
@@ -127,14 +127,35 @@ export function ConfirmAction({
   description: string;
   label: string;
   onClose: () => void;
-  onConfirm: () => void;
+  onConfirm: () => void | Promise<void>;
 }) {
+  const [pending, setPending] = useState(false);
+  const active = useRef(false);
+  async function confirm() {
+    if (active.current) return;
+    active.current = true;
+    setPending(true);
+    try {
+      await onConfirm();
+    } finally {
+      active.current = false;
+      setPending(false);
+    }
+  }
   return (
-    <FinanceDialog title={title} description={description} onClose={onClose}>
+    <FinanceDialog
+      title={title}
+      description={description}
+      onClose={() => {
+        if (!active.current) onClose();
+      }}
+    >
       <div className="dialog-actions">
-        <Button onClick={onClose}>Cancel</Button>
-        <Button variant="primary" onClick={onConfirm}>
-          {label}
+        <Button onClick={onClose} disabled={pending}>
+          Cancel
+        </Button>
+        <Button variant="primary" onClick={confirm} disabled={pending}>
+          {pending ? "Working…" : label}
         </Button>
       </div>
     </FinanceDialog>

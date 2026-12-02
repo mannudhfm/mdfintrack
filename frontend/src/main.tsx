@@ -5,13 +5,15 @@ import { RouterProvider } from "react-router-dom";
 import "@fontsource-variable/inter";
 import "@/styles/index.css";
 import { createAppStore } from "@/app/store";
-import { router } from "@/app/router";
+import { demoMode, router } from "@/app/router";
+import { observeSessionChanges } from "@/features/auth/session";
+import { workspaceApi, sessionBoundary } from "@/app/api";
 import { configureFinancialDisplay } from "@/utils/format";
 import { pwaInstaller } from "@/features/theme/pwa-install";
 
 const root = document.getElementById("root");
 if (!root) throw new Error("Missing app root");
-const store = createAppStore();
+const store = demoMode ? createAppStore() : createAppStore(null);
 const applyPreferences = () =>
   configureFinancialDisplay(
     store.getState().financial.data.planning.preferences,
@@ -19,6 +21,30 @@ const applyPreferences = () =>
 applyPreferences();
 store.subscribe(applyPreferences);
 pwaInstaller.watch();
+
+if (!demoMode) {
+  function refreshSession() {
+    root!.hidden = true;
+    store.dispatch(sessionBoundary(false));
+    for (const active of store.dispatch(
+      workspaceApi.util.getRunningQueriesThunk(),
+    ))
+      active.abort();
+    for (const active of store.dispatch(
+      workspaceApi.util.getRunningMutationsThunk(),
+    ))
+      active.abort();
+    store.dispatch(workspaceApi.util.resetApiState());
+    window.location.reload();
+  }
+  observeSessionChanges(refreshSession);
+  window.addEventListener("pagehide", (event) => {
+    if (event.persisted) root.hidden = true;
+  });
+  window.addEventListener("pageshow", (event) => {
+    if (event.persisted) refreshSession();
+  });
+}
 
 createRoot(root).render(
   <StrictMode>

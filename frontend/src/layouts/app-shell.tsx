@@ -1,10 +1,4 @@
-import {
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import * as Dropdown from "@radix-ui/react-dropdown-menu";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import {
@@ -26,10 +20,13 @@ import {
   toggleTheme,
   useAppDispatch,
   useAppSelector,
+  useAppStore,
 } from "@/app/store";
 import { Dialog } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
-import { resolveTheme, writePreference } from "@/features/theme/preferences";
+import { writePreference } from "@/features/theme/preferences";
+import { useTheme } from "@/features/theme/use-theme";
+import { workspaceApi } from "@/app/api";
 import { dismissNotice } from "@/features/financial/state";
 import { dateOnly } from "@/features/financial/calculations";
 import { getReminders } from "@/features/planning/reminders";
@@ -74,18 +71,6 @@ function Brand() {
   );
 }
 
-function subscribeSystemTheme(update: () => void) {
-  const media = globalThis.matchMedia?.("(prefers-color-scheme: dark)");
-  media?.addEventListener("change", update);
-  return () => media?.removeEventListener("change", update);
-}
-const systemTheme = () => resolveTheme("system");
-function useTheme() {
-  const choice = useAppSelector((state) => state.workspace.theme);
-  const system = useSyncExternalStore(subscribeSystemTheme, systemTheme);
-  return choice === "system" ? system : choice;
-}
-
 function ThemeButton({ compact = false }: { compact?: boolean }) {
   const theme = useTheme();
   const dispatch = useAppDispatch();
@@ -106,7 +91,14 @@ function ThemeButton({ compact = false }: { compact?: boolean }) {
   );
 }
 
-export function AppShell() {
+export function AppShell({ offline = false }: { offline?: boolean }) {
+  const demo = useAppStore().mode === "demo";
+  const { currentData } = workspaceApi.useSessionQuery(undefined, {
+    skip: demo,
+  });
+  const profile = demo
+    ? "Demo User"
+    : (currentData?.user.name ?? "Your account");
   const theme = useTheme();
   const themeChoice = useAppSelector((state) => state.workspace.theme);
   const sidebar = useAppSelector((state) => state.workspace.sidebar);
@@ -284,8 +276,17 @@ export function AppShell() {
                   className="profile-trigger"
                   aria-label="Profile menu"
                 >
-                  <span className="avatar">MD</span>
-                  <span className="profile-name">Demo User</span>
+                  <span className="avatar">
+                    {demo
+                      ? "MD"
+                      : profile
+                          .split(/\s+/)
+                          .slice(0, 2)
+                          .map((word) => word[0])
+                          .join("")
+                          .toUpperCase()}
+                  </span>
+                  <span className="profile-name">{profile}</span>
                   <ChevronDown size={13} className="profile-chevron" />
                 </Button>
               </Dropdown.Trigger>
@@ -295,20 +296,42 @@ export function AppShell() {
                   align="end"
                   sideOffset={9}
                 >
-                  <Dropdown.Label>Demo User</Dropdown.Label>
-                  <p>Personal workspace</p>
+                  <Dropdown.Label>{profile}</Dropdown.Label>
+                  <p>{demo ? "Browser-local demo" : "Personal workspace"}</p>
                   <Dropdown.Item
                     className="dropdown-item"
                     onSelect={() => navigate("/settings")}
                   >
                     <Settings size={15} /> Settings
                   </Dropdown.Item>
+                  {demo ? (
+                    <Dropdown.Item className="dropdown-item" asChild>
+                      <a href="/login">Sign in</a>
+                    </Dropdown.Item>
+                  ) : (
+                    <Dropdown.Item
+                      className="dropdown-item"
+                      onSelect={() => navigate("/settings/security")}
+                    >
+                      Account and security
+                    </Dropdown.Item>
+                  )}
                 </Dropdown.Content>
               </Dropdown.Portal>
             </Dropdown.Root>
           </div>
         </header>
         <main id="main-content" className="main-content" tabIndex={-1}>
+          {demo && (
+            <p className="panel finance-storage">
+              Demo mode · Changes stay in this browser.
+            </p>
+          )}
+          {offline && (
+            <p className="panel finance-storage warning" role="status">
+              Connection unavailable. Reconnect to save financial changes.
+            </p>
+          )}
           {storageIssue && (
             <p className="panel finance-storage warning" role="alert">
               {storageIssue}

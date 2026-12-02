@@ -5,6 +5,7 @@ import {
 } from "./domain-commands";
 import type { Dataset } from "./model";
 import { createDemoDataset } from "./seed";
+import { sessionBoundary } from "@/app/api";
 export {
   applyFinancialCommand,
   type FinancialCommand,
@@ -41,6 +42,9 @@ const slice = createSlice({
     dismissNotice(state) {
       state.notice = undefined;
     },
+    remoteNotice(state, action: PayloadAction<FinancialState["notice"]>) {
+      state.notice = action.payload;
+    },
     commitDurable(
       state,
       action: PayloadAction<{ data: Dataset; message: string; month?: string }>,
@@ -52,7 +56,17 @@ const slice = createSlice({
       state.revision++;
     },
   },
+  extraReducers(builder) {
+    builder.addCase(sessionBoundary, (state) => {
+      state.notice = undefined;
+    });
+  },
 });
-export const { execute, storageStatus, dismissNotice, commitDurable } =
-  slice.actions;
+export const {
+  execute,
+  storageStatus,
+  dismissNotice,
+  commitDurable,
+  remoteNotice,
+} = slice.actions;
 export const financialReducer = slice.reducer;

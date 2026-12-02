@@ -123,7 +123,10 @@ export async function syncRows(
   const update = set.length
     ? Prisma.sql`DO UPDATE SET ${Prisma.join(set)}`
     : Prisma.sql`DO NOTHING`;
-  for (const [key, row] of desired) {
+  const ordered = [...desired].sort(
+    (a, b) => Number(a[1].type === "refund") - Number(b[1].type === "refund"),
+  );
+  for (const [key, row] of ordered) {
     const previous = current.get(key);
     const values = encode(spec, row);
     if (
@@ -234,10 +237,16 @@ export const coreStages = [
   { spec: ledger, pick: (data: Dataset) => data.transactions },
 ];
 
-export async function coreRows(tx: Tx, workspace: string) {
+export async function coreRows(
+  tx: Tx,
+  workspace: string,
+  includeLedger = true,
+) {
   const [accounts, cats, subs, transactions, preferences] = await Promise.all(
     [account, category, subcategory, ledger, workspacePrefs].map((spec) =>
-      rows(tx, workspace, spec),
+      spec === ledger && !includeLedger
+        ? Promise.resolve([])
+        : rows(tx, workspace, spec),
     ),
   );
   return {

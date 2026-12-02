@@ -27,7 +27,13 @@ self.addEventListener("activate", (event) => {
 self.addEventListener("fetch", (event) => {
   const request = event.request;
   const url = new URL(request.url);
-  if (request.method !== "GET" || url.origin !== self.location.origin) return;
+  if (
+    request.method !== "GET" ||
+    url.origin !== self.location.origin ||
+    url.pathname === "/api" ||
+    url.pathname.startsWith("/api/")
+  )
+    return;
 
   if (request.mode === "navigate") {
     event.respondWith(
@@ -38,9 +44,11 @@ self.addEventListener("fetch", (event) => {
     );
   } else if (appFiles.includes(url.pathname)) {
     event.respondWith(
-      caches
-        .open(cacheName)
-        .then(async (cache) => (await cache.match(request)) ?? fetch(request)),
+      caches.open(cacheName).then(async (cache) => {
+        // Build assets are public and identical for every request origin.
+        const asset = await cache.match(url.pathname, { ignoreVary: true });
+        return asset ?? fetch(request);
+      }),
     );
   }
 });

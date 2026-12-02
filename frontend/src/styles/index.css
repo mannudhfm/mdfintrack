@@ -2,6 +2,7 @@
 @import "./finance.css";
 @import "./planning.css";
 @import "./phase3.css";
+@import "./auth.css";
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
 :root {
@@ -695,6 +696,10 @@ kbd {
   height: 198px;
   min-width: 0;
   font-size: 0.8rem;
+}
+.recharts-responsive-container {
+  /* Contain the previous chart width while Recharts measures a resize. */
+  overflow-x: clip;
 }
 .category-content {
   display: grid;

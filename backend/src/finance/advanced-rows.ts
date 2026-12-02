@@ -489,6 +489,7 @@ export async function persistDataset(
   previous: Snapshot,
   next: Dataset,
   selectedMonth?: string | null,
+  receiptSources: readonly Row[] = [],
 ) {
   const before = previous.data;
   // Detach old compound references before replacing their ledger rows.
@@ -496,7 +497,7 @@ export async function persistDataset(
     {
       spec: receipt,
       old: previous.receipts,
-      next: receiptRows(next, previous.receipts),
+      next: receiptRows(next, [...previous.receipts, ...receiptSources]),
       binding: ["transactionId"],
     },
     {

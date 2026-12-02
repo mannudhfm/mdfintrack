@@ -70,7 +70,7 @@ export const selectableMonths = monthProfiles
   .slice(5)
   .map(([month]) => month)
   .reverse();
-export const latestMonth = selectableMonths[0];
+export const latestMonth = monthProfiles.at(-1)![0];
 
 export const openingLedger: Transaction[] = monthProfiles.flatMap(
   ([month, income, modifier, eventModifier]) => {
@@ -85,9 +85,9 @@ export const openingLedger: Transaction[] = monthProfiles.flatMap(
           id: month + "-" + category + "-" + index,
           name:
             category === "Food & groceries"
-              ? ["BigBasket", "Swiggy", "Local produce", "Zomato", "DMart"][
+              ? (["BigBasket", "Swiggy", "Local produce", "Zomato", "DMart"][
                   index
-                ]
+                ] ?? name)
               : name,
           date:
             month +

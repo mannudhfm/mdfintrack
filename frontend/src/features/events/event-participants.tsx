@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import { nanoid } from "@reduxjs/toolkit";
 import { Link } from "react-router-dom";
 import { useAppSelector, useFinancialCommand } from "@/app/store";
@@ -18,13 +18,11 @@ import {
   type EventRecord,
   type EventVendor,
 } from "@/features/financial/model";
-import type { TransactionFormRequest } from "@/features/transactions/transaction-form";
+import TransactionForm, {
+  type TransactionFormRequest,
+} from "@/features/transactions/transaction-form";
 import { dayLabel, inr } from "@/utils/format";
 import { formText } from "./event-utils";
-
-const TransactionForm = lazy(
-  () => import("@/features/transactions/transaction-form"),
-);
 
 function VendorForm({
   event,
@@ -36,9 +34,9 @@ function VendorForm({
   onClose: () => void;
 }) {
   const categories = useAppSelector((state) => state.financial.data.categories);
-  const run = useFinancialCommand();
+  const run = useFinancialCommand(true);
   const [error, setError] = useState("");
-  function save(e: FormEvent<HTMLFormElement>) {
+  async function save(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const f = new FormData(e.currentTarget);
     const parsed = vendorSchema.safeParse({
@@ -59,7 +57,8 @@ function VendorForm({
       );
       return;
     }
-    const issue = run({ kind: "save-vendor", vendor: parsed.data });
+    const saving = run({ kind: "save-vendor", vendor: parsed.data });
+    const issue = saving instanceof Promise ? await saving : saving;
     if (issue) setError(issue);
     else onClose();
   }
@@ -181,9 +180,9 @@ function ContributionForm({
   current?: EventContribution;
   onClose: () => void;
 }) {
-  const run = useFinancialCommand();
+  const run = useFinancialCommand(true);
   const [error, setError] = useState("");
-  function save(e: FormEvent<HTMLFormElement>) {
+  async function save(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const f = new FormData(e.currentTarget);
     const parsed = contributionSchema.safeParse({
@@ -198,7 +197,11 @@ function ContributionForm({
       setError("Enter a contributor and a positive INR promise.");
       return;
     }
-    const issue = run({ kind: "save-contribution", contribution: parsed.data });
+    const saving = run({
+      kind: "save-contribution",
+      contribution: parsed.data,
+    });
+    const issue = saving instanceof Promise ? await saving : saving;
     if (issue) setError(issue);
     else onClose();
   }
@@ -368,12 +371,10 @@ export function VendorsTab({ event }: { event: EventRecord }) {
         />
       )}
       {transaction && (
-        <Suspense fallback={<p role="status">Loading transaction form…</p>}>
-          <TransactionForm
-            request={transaction}
-            onClose={() => setTransaction(undefined)}
-          />
-        </Suspense>
+        <TransactionForm
+          request={transaction}
+          onClose={() => setTransaction(undefined)}
+        />
       )}
     </div>
   );
@@ -494,12 +495,10 @@ export function ContributionsTab({ event }: { event: EventRecord }) {
         />
       )}
       {transaction && (
-        <Suspense fallback={<p role="status">Loading transaction form…</p>}>
-          <TransactionForm
-            request={transaction}
-            onClose={() => setTransaction(undefined)}
-          />
-        </Suspense>
+        <TransactionForm
+          request={transaction}
+          onClose={() => setTransaction(undefined)}
+        />
       )}
     </div>
   );

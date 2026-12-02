@@ -2,19 +2,13 @@
 
 MD FinTrack is a personal finance tracker for Indian households. Phase 4 adds budgets, recurring payments, savings goals, loans, reports, and data settings to the responsive dashboard, ledger, event workspaces, and demo statement import.
 
-Phase 5A–5E adds the local Express service, PostgreSQL 17, Prisma, authentication, and financial APIs. The frontend continues to use the existing browser demo. See [local development](docs/LOCAL_DEVELOPMENT.md), the [REST API and manual checks](docs/API.md), and the [database schema and ERD](docs/DATABASE_SCHEMA.md).
+MD FinTrack offers a signed-in PostgreSQL workspace and a separate browser-local demo. See [local development](docs/LOCAL_DEVELOPMENT.md), the [REST API](docs/API.md), and the [database schema and ERD](docs/DATABASE_SCHEMA.md).
 
 ## Local development
 
 Use Node.js 22.12 or newer from a supported LTS line and npm. In Windows PowerShell, the `npm.cmd` shim works with the default restrictive execution policy.
 
-```powershell
-cd frontend
-npm.cmd ci
-npm.cmd run dev
-```
-
-Open the Local URL printed by Vite. The development server supports hot updates.
+Start PostgreSQL and the backend using the [full-stack startup instructions](docs/LOCAL_DEVELOPMENT.md). Run `npm.cmd run dev --prefix frontend` in a separate terminal, then open `http://127.0.0.1:5173`. Sign in, register an empty workspace, or choose **Explore demo**. Direct demo access is available at `/demo`.
 
 | Command                    | Purpose                                                        |
 | -------------------------- | -------------------------------------------------------------- |
@@ -29,9 +23,9 @@ Open the Local URL printed by Vite. The development server supports hot updates.
 
 The production build can be installed from a compatible browser after it loads over HTTPS or on localhost. On Android, open the browser menu and choose **Install app** or **Add to Home screen** when available. On iPhone, open the site in Safari and choose **Share**, then **Add to Home Screen**. To open it on a separate phone, the browser needs a reachable HTTPS origin. Basic responsive browsing also works without an installation.
 
-The app caches production assets for reopening offline. The v3 browser snapshot stores the ledger, events, import history, financial plans and preferences, and selected month. Valid v1 and v2 data migrate after validation. Theme and sidebar preferences also persist. Use fictional data only. Browser storage is local to this origin and profile. **Settings → Backup and restore** exports a complete, unencrypted JSON snapshot. **Settings → Reset demo data** replaces the financial dataset after confirmation.
+The app caches its production shell and static assets for reopening offline. The demo v3 snapshot stores its financial records in the current browser. Signed-in records come from PostgreSQL and use an in-memory query cache. **Settings → Workspace data** offers deliberate browser migration, workspace export, and password-confirmed restore. Exported JSON backups are unencrypted. **Reset demo data** is available in demo settings.
 
-**Statement Import runs in Demo Mode.** The extractor generates fictional rows from fixtures. File selection checks format and size using metadata alone. The history contains the fixture identity and ledger links. Import and undo report success after the browser saves the full change.
+**Statement Import uses synthetic fixtures in either mode.** File selection validates format and size metadata. In a signed-in workspace the server classifies the synthetic rows, checks duplicates, and confirms import and undo.
 
 ## Stack and layout
 
@@ -49,6 +43,8 @@ React, TypeScript, Vite, Tailwind CSS, shadcn/ui, Redux Toolkit, React Router, R
 - `docs` contains product, design, implementation, and status notes.
 
 ## Manual verification
+
+For the authenticated walkthrough, see [full-stack verification](docs/FULL_STACK.md). The steps below use the existing November demo at `/demo`.
 
 1. **Dashboard** Select November 2026. In a freshly reset demo, expect ₹85,000 income, ₹50,500 expenses, and ₹34,500 surplus. Add a ₹500 regular food expense. Check ₹51,000 expenses, ₹34,000 surplus, and ₹6,000 remaining budget. Refresh and confirm the entry remains.
 2. **All Transactions** Search for the new merchant, open its details, edit the amount, and duplicate it. The duplicate should open prefilled. Cancel it, then delete the original using confirmation. Try sorting, switching page size, selecting visible records, and assigning a category to compatible rows. On mobile, use the Filters drawer.

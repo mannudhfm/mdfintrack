@@ -2,7 +2,7 @@ import {
   budgetLimits,
   categories as legacyCategories,
   openingLedger,
-} from "@/mocks/ledger";
+} from "../../mocks/ledger.js";
 import {
   EVENT_ID,
   UNCATEGORIZED,
@@ -10,9 +10,12 @@ import {
   type Account,
   type Category,
   type Dataset,
-} from "./model";
-import { phaseThreeCollections, withContributionCategory } from "./event-seed";
-import { demoLoanAccount, planningSeed } from "./planning-seed";
+} from "./model.js";
+import {
+  phaseThreeCollections,
+  withContributionCategory,
+} from "./event-seed.js";
+import { demoLoanAccount, planningSeed } from "./planning-seed.js";
 
 const names = Object.keys(
   legacyCategories,
@@ -95,28 +98,30 @@ categories.push(
 );
 
 export const DEMO_SAVINGS_ACCOUNT = "savings";
-const accountKeys = ["salary", DEMO_SAVINGS_ACCOUNT, "cash", "credit"];
-const accounts: Account[] = [
-  "Salary account",
-  "Savings account",
-  "Cash",
-  "Credit card",
-].map((name, index) => ({
-  id: accountKeys[index],
-  name,
-  type: (["bank", "savings", "cash", "credit"] as const)[index],
-  institution: index === 2 ? "" : "Demo Bank",
-  openingBalance: [5_000_000, 9_000_000, 3_000_000, 1_285_000][index],
-  openingDate: "2026-01-01",
-  lastFour: index === 3 ? "0426" : "",
-  notes: "",
-  color: palette[index],
-  icon: (["bank", "savings", "cash", "card"] as const)[index],
-  archived: false,
-  ...(index === 3
-    ? { creditLimit: 15_000_000, billingDay: 5, dueDay: 22 }
-    : {}),
-}));
+const accountFixtures = [
+  ["salary", "Salary account", "bank", 5_000_000, "bank"],
+  [DEMO_SAVINGS_ACCOUNT, "Savings account", "savings", 9_000_000, "savings"],
+  ["cash", "Cash", "cash", 3_000_000, "cash"],
+  ["credit", "Credit card", "credit", 1_285_000, "card"],
+] as const;
+const accounts: Account[] = accountFixtures.map(
+  ([id, name, type, openingBalance, icon], index) => ({
+    id,
+    name,
+    type,
+    institution: index === 2 ? "" : "Demo Bank",
+    openingBalance,
+    openingDate: "2026-01-01",
+    lastFour: index === 3 ? "0426" : "",
+    notes: "",
+    color: palette[index] ?? palette[0],
+    icon,
+    archived: false,
+    ...(index === 3
+      ? { creditLimit: 15_000_000, billingDay: 5, dueDay: 22 }
+      : {}),
+  }),
+);
 
 export function createDemoDataset(): Dataset {
   const activeCategories = withContributionCategory(

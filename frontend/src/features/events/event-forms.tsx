@@ -27,11 +27,16 @@ export function EventForm({
   onClose: () => void;
   onSaved?: (id: string) => void;
 }) {
-  const run = useFinancialCommand();
+  const run = useFinancialCommand(true);
+  const [id] = useState(() => current?.id ?? nanoid());
   const [warning, setWarning] = useState<EventRecord>();
   const [error, setError] = useState("");
-  function commit(event: EventRecord, allowOverrun = false) {
-    const issue = run({ kind: "save-event", event, allowOverrun });
+  async function commit(event: EventRecord, allowOverrun = false) {
+    const saving = run(
+      { kind: "save-event", event, allowOverrun },
+      Boolean(current),
+    );
+    const issue = saving instanceof Promise ? await saving : saving;
     if (issue?.includes("Confirm the budget")) {
       setWarning(event);
       setError("");
@@ -41,13 +46,13 @@ export function EventForm({
       onSaved?.(event.id);
     }
   }
-  function save(event: FormEvent<HTMLFormElement>) {
+  async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const fields = new FormData(event.currentTarget);
     const amount = formText(fields, "budget");
     const budget = amount ? rupeesToPaise(amount) : null;
     const parsed = eventSchema.safeParse({
-      id: current?.id ?? nanoid(),
+      id,
       archived: current?.archived ?? false,
       name: formText(fields, "name"),
       type: formText(fields, "type"),
@@ -218,22 +223,27 @@ export function AllocationForm({
   onClose: () => void;
 }) {
   const categories = useAppSelector((state) => state.financial.data.categories);
-  const run = useFinancialCommand();
+  const run = useFinancialCommand(true);
   const [categoryId, setCategory] = useState(current?.categoryId ?? "");
   const [subcategoryId, setSubcategory] = useState(
     current?.subcategoryId ?? "",
   );
   const [warning, setWarning] = useState<EventAllocation>();
   const [error, setError] = useState("");
-  function commit(allocation: EventAllocation, allowOverrun = false) {
-    const issue = run({ kind: "save-allocation", allocation, allowOverrun });
+  async function commit(allocation: EventAllocation, allowOverrun = false) {
+    const saving = run({
+      kind: "save-allocation",
+      allocation,
+      allowOverrun,
+    });
+    const issue = saving instanceof Promise ? await saving : saving;
     if (issue?.includes("Confirm the budget")) {
       setWarning(allocation);
       setError("");
     } else if (issue) setError(issue);
     else onClose();
   }
-  function save(e: FormEvent<HTMLFormElement>) {
+  async function save(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const f = new FormData(e.currentTarget);
     const label =

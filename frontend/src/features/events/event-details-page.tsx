@@ -168,12 +168,12 @@ function BudgetSection({
           description="Linked transactions stay in the event and ledger."
           label="Remove allocation"
           onClose={() => setRemove(undefined)}
-          onConfirm={() => {
+          onConfirm={async () => {
             if (
-              !run({
+              !(await run({
                 kind: "save-allocation",
                 allocation: { ...remove, archived: true },
-              })
+              }))
             )
               setRemove(undefined);
           }}

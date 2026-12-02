@@ -1,4 +1,7 @@
 import { useState, type ChangeEvent } from "react";
+import { Link } from "react-router-dom";
+import { request, useRemoteWrite } from "@/app/financial-actions";
+import { WorkspaceBackups } from "./workspace-backups";
 import {
   setSidebar,
   setTheme,
@@ -33,13 +36,15 @@ const reminders = {
 
 function Preferences({ data }: { data: Dataset }) {
   const store = useAppStore();
+  const remote = useRemoteWrite();
+  const month = useAppSelector((state) => state.workspace.month);
   const [saved, setSaved] = useState(""),
     [error, setError] = useState("");
   const p = data.planning.preferences;
   return (
     <form
       className="panel event-section finance-form"
-      onSubmit={(e) => {
+      onSubmit={async (e) => {
         e.preventDefault();
         const f = new FormData(e.currentTarget);
         const parsed = financialPreferencesSchema.safeParse({
@@ -55,13 +60,23 @@ function Preferences({ data }: { data: Dataset }) {
           ),
         });
         const issue = parsed.success
-          ? store.commitPlanning((current) => ({
-              data: {
-                ...current,
-                planning: { ...current.planning, preferences: parsed.data },
-              },
-              message: "Financial preferences saved.",
-            }))
+          ? await (store.mode === "private"
+              ? remote.save(
+                  request("settings", "PATCH", {
+                    month,
+                    financial: {
+                      ...parsed.data,
+                      defaultAccount: parsed.data.defaultAccount ?? null,
+                    },
+                  }),
+                )
+              : store.commitPlanning((current) => ({
+                  data: {
+                    ...current,
+                    planning: { ...current.planning, preferences: parsed.data },
+                  },
+                  message: "Financial preferences saved.",
+                })))
           : "Enter valid preferences.";
         setError(issue ?? "");
         setSaved(issue ? "" : "Preferences saved.");
@@ -159,8 +174,8 @@ function Preferences({ data }: { data: Dataset }) {
       )}
       {saved && <p className="positive">{saved}</p>}
       <div className="finance-actions">
-        <Button type="submit" variant="primary">
-          Save preferences
+        <Button type="submit" variant="primary" disabled={remote.pending}>
+          {remote.pending ? "Saving…" : "Save preferences"}
         </Button>
       </div>
     </form>
@@ -173,6 +188,9 @@ export function SettingsPage() {
     issue = useAppSelector((s) => s.financial.storageIssue);
   const dispatch = useAppDispatch(),
     store = useAppStore();
+  const authenticated = store.mode === "private";
+  const appearance = useRemoteWrite();
+  const [appearanceStatus, setAppearanceStatus] = useState("");
   const [backup, setBackup] = useState<ReturnType<typeof readBackup>>(),
     [status, setStatus] = useState(""),
     [reading, setReading] = useState(false),
@@ -203,8 +221,18 @@ export function SettingsPage() {
     <div className="finance-page">
       <PageHeader
         title="Settings"
-        description="Customize MD FinTrack and manage the data stored in this browser."
-      />
+        description={
+          authenticated
+            ? "Manage workspace preferences, security, and backups."
+            : "Customize MD FinTrack and manage the data stored in this browser."
+        }
+      >
+        {authenticated && (
+          <Button asChild>
+            <Link to="/settings/security">Account and security</Link>
+          </Button>
+        )}
+      </PageHeader>
       <section className="panel event-section finance-form">
         <h2>Appearance</h2>
         <div className="finance-fields">
@@ -234,62 +262,87 @@ export function SettingsPage() {
             </select>
           </label>
         </div>
+        {authenticated && (
+          <div className="finance-actions">
+            <Button
+              disabled={appearance.pending}
+              onClick={async () => {
+                const issue = await appearance.save(
+                  request("settings", "PATCH", {
+                    month: state.month,
+                    appearance: { theme: state.theme, sidebar: state.sidebar },
+                  }),
+                );
+                setAppearanceStatus(issue ?? "Appearance saved.");
+              }}
+            >
+              {appearance.pending ? "Saving…" : "Save appearance"}
+            </Button>
+            {appearanceStatus && <span role="status">{appearanceStatus}</span>}
+          </div>
+        )}
       </section>
       <Preferences
         key={JSON.stringify(data.planning.preferences)}
         data={data}
       />
-      <section className="panel event-section finance-form">
-        <h2>Backup and restore</h2>
-        <p>
-          JSON backups are unencrypted and can contain financial details. Keep
-          exported copies somewhere private.
-        </p>
-        <div className="finance-actions">
-          <Button
-            onClick={() =>
-              downloadLocal(
-                "md-fintrack-backup-" +
-                  new Date().toISOString().slice(0, 10) +
-                  ".json",
-                writeBackup(data, state.month, packageInfo.version),
-                "application/json;charset=utf-8",
-              )
-            }
-          >
-            Export JSON backup
-          </Button>
-        </div>
-        <label>
-          Choose backup to restore
-          <input
-            type="file"
-            accept=".json,application/json"
-            disabled={reading}
-            onChange={(event) => void read(event)}
-          />
-        </label>
-        {reading && <p role="status">Validating backup…</p>}
-        {status && (
-          <p role="alert" className="negative">
-            {status}
+      {authenticated ? (
+        <WorkspaceBackups />
+      ) : (
+        <section className="panel event-section finance-form">
+          <h2>Backup and restore</h2>
+          <p>
+            JSON backups are unencrypted and can contain financial details. Keep
+            exported copies somewhere private.
           </p>
-        )}
-      </section>
+          <div className="finance-actions">
+            <Button
+              onClick={() =>
+                downloadLocal(
+                  "md-fintrack-backup-" +
+                    new Date().toISOString().slice(0, 10) +
+                    ".json",
+                  writeBackup(data, state.month, packageInfo.version),
+                  "application/json;charset=utf-8",
+                )
+              }
+            >
+              Export JSON backup
+            </Button>
+          </div>
+          <label>
+            Choose backup to restore
+            <input
+              type="file"
+              accept=".json,application/json"
+              disabled={reading}
+              onChange={(event) => void read(event)}
+            />
+          </label>
+          {reading && <p role="status">Validating backup…</p>}
+          {status && (
+            <p role="alert" className="negative">
+              {status}
+            </p>
+          )}
+        </section>
+      )}
       <section className="panel event-section">
         <h2>Application</h2>
         <div className="event-data-row">
           <strong>MD FinTrack</strong>
-          <span>Version {packageInfo.version} · Phase 4</span>
+          <span>Version {packageInfo.version} · Phase 5</span>
         </div>
-        <div className="event-data-row">
-          <strong>Local demo storage</strong>
-          <span>
-            {issue
-              ? "Browser storage needs attention"
-              : "Active in this browser"}
-          </span>
-        </div>
+        {!authenticated && (
+          <div className="event-data-row">
+            <strong>Local demo storage</strong>
+            <span>
+              {issue
+                ? "Browser storage needs attention"
+                : "Active in this browser"}
+            </span>
+          </div>
+        )}
         <div className="event-data-row">
           <strong>Install as an app</strong>
           <span>
@@ -308,19 +361,23 @@ export function SettingsPage() {
             </Button>
           )}
         </div>
-        <p className="empty-text">
-          Authentication and cloud storage are planned for a later phase.
-        </p>
+        {!authenticated && (
+          <Button asChild>
+            <a href="/">Open personal workspace</a>
+          </Button>
+        )}
       </section>
-      <section className="panel event-section">
-        <h2>Reset demo data</h2>
-        <p>
-          Replace all workspace financial records with the original MD FinTrack
-          demo dataset.
-        </p>
-        <Button onClick={() => setReset(true)}>Reset demo data</Button>
-      </section>
-      {backup && (
+      {!authenticated && (
+        <section className="panel event-section">
+          <h2>Reset demo data</h2>
+          <p>
+            Replace all workspace financial records with the original MD
+            FinTrack demo dataset.
+          </p>
+          <Button onClick={() => setReset(true)}>Reset demo data</Button>
+        </section>
+      )}
+      {!authenticated && backup && (
         <PlanningForm
           title="Restore backup"
           description="Restoring replaces the entire current financial dataset. Export a copy of your current data before replacing it."
@@ -353,7 +410,7 @@ export function SettingsPage() {
           </dl>
         </PlanningForm>
       )}
-      {reset && (
+      {!authenticated && reset && (
         <PlanningForm
           title="Reset demo data?"
           description="Resetting removes user-created financial data and restores the accounts, transactions, events, and planning examples. Export a backup to keep a copy."

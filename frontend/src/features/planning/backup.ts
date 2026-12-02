@@ -1,19 +1,31 @@
 import { z } from "zod";
-import { monthSchema, type Dataset } from "@/features/financial/model";
+import { dateSchema, monthSchema, type Dataset } from "../financial/model.js";
 import {
   migrateSavedDataset,
   STORAGE_VERSION,
-} from "@/features/financial/repository";
+} from "../financial/saved-dataset.js";
 
 export const MAX_BACKUP_BYTES = 10 * 1024 * 1024;
-const backupSchema = z
-  .object({
+const sourceId = z.string().min(1).max(160);
+export const receiptSourceSchema = z.strictObject({
+  id: sourceId,
+  batchId: sourceId,
+  sourceRow: sourceId,
+  reference: sourceId.optional(),
+  description: z.string().max(500),
+  direction: z.enum(["credit", "debit"]),
+  originalDate: dateSchema.optional(),
+});
+export type ReceiptSource = z.infer<typeof receiptSourceSchema>;
+export const backupSchema = z
+  .strictObject({
     format: z.literal("MD FinTrack backup").optional(),
     version: z.union([z.literal(1), z.literal(2), z.literal(3)]),
     appVersion: z.string().max(40).optional(),
     exportedAt: z.iso.datetime().optional(),
     month: monthSchema.optional(),
     data: z.unknown(),
+    receiptSources: z.array(receiptSourceSchema).optional(),
   })
   .superRefine((value, context) => {
     if (
@@ -46,6 +58,10 @@ export function readBackup(raw: string) {
   } catch {
     throw Error("This file is not valid JSON.");
   }
+  return parseBackup(value);
+}
+
+export function parseBackup(value: unknown) {
   const parsed = backupSchema.safeParse(value);
   if (!parsed.success)
     throw Error("This backup has an unsupported version or invalid metadata.");

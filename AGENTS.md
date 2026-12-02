@@ -5,15 +5,15 @@ The repository contains the React and strict TypeScript frontend under `frontend
 Use npm, Vite, Tailwind CSS, React Router, Redux Toolkit, Recharts, Lucide, React Hook Form, Zod, and date-fns. Use Vitest and React Testing Library for behavior and finance checks. On Windows PowerShell, use `npm.cmd` when script execution policy blocks the npm shim.
 
 - Keep finance values in integer paise and use the shared INR and date formatters.
-- Derive totals, budget actuals, comparisons, and account positions from `state.financial.data` using `src/features/financial/calculations.ts`.
-- Keep transient UI state local. Save financial changes as validated commands and persist through `src/features/financial/repository.ts`. Keep record IDs, source, and original transaction references stable.
+- Derive demo totals from `state.financial.data`. Authenticated presentation uses the authorized RTK Query projection and server totals. Keep transient UI state local and keep stable record IDs, source metadata, and original transaction references.
+- Private writes use the API revision and idempotency key. The versioned browser repository serves only explicit demo mode and browser migration. Keep API data out of persistent client caches.
 - Preserve keyboard focus and semantic labels. Use design tokens for both themes and check layouts down to a 320px viewport.
 - Use fictional demo data. Keep statement documents and environment files out of Git.
 - Keep vendor and contribution actuals in the shared ledger. Store draft import rows only in the wizard. Keep file selection limited to metadata and use demo fixtures for extraction.
 - Validate a full import or undo, save through the versioned repository, and publish the resulting state to Redux only after the save succeeds.
 - Keep recurring occurrences, goal reservations, and simulations separate from booked movements. A loan owns one liability account. Disbursement and principal repayment use paired transfers, and interest and fees use regular expenses.
-- Save grouped planning mutations, imports, reversals, restore, and reset through the repository before publishing their financial state. Preserve stable posting dates and source metadata.
-- Phase 5A–5E covers the backend foundation, database schema, authentication, and financial APIs. Obtain approval before connecting the frontend to the API or implementing browser data migration. Leave the local repository without remotes unless the user requests one.
+- Commit grouped planning mutations, imports, reversals, and authenticated restore on the server before publishing success. Demo operations commit through the browser repository. Reset is a demo-only action.
+- Obtain approval before Phase 5H. Leave the local repository without remotes unless the user requests one.
 - Every server financial mutation must run through `withWorkspaceWrite` after authorization. Use its transaction client for all workspace-qualified reads and writes, including idempotency and audit records. Keep network calls outside the lock.
 - Keep integration tests on the isolated PostgreSQL test service. Verify the live test database and restricted role before fixtures or cleanup. Keep runtime and migration credentials separate.
 

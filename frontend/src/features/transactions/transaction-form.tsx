@@ -4,6 +4,10 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { nanoid } from "@reduxjs/toolkit";
 import { z } from "zod";
 import { useAppSelector, useFinancialCommand } from "@/app/store";
+import type { SaveResult } from "@/app/financial-actions";
+import { financeApi } from "@/app/finance-api";
+import { useWorkspaceData } from "@/app/workspace-context";
+import { indexById } from "@/features/financial/calculations";
 import { FinanceDialog } from "@/components/common/finance-ui";
 import { Button } from "@/components/ui/button";
 import {
@@ -119,11 +123,11 @@ export default function TransactionForm({
   request: TransactionFormRequest;
   onClose: () => void;
   onSaved?: () => void;
-  onCommit?: (row: Transaction) => string | undefined;
+  onCommit?: (row: Transaction, revision?: number) => SaveResult;
 }) {
   const data = useAppSelector((state) => state.financial.data);
   const month = useAppSelector((state) => state.workspace.month);
-  const run = useFinancialCommand();
+  const run = useFinancialCommand(true);
   const current = request.row;
   const editing = request.mode === "edit";
   const oldExpense =
@@ -211,7 +215,7 @@ export default function TransactionForm({
     reset,
     clearErrors,
     getValues,
-    formState: { errors, isDirty },
+    formState: { errors, isDirty, isSubmitting },
   } = useForm<FormValues>({
     defaultValues: defaults,
     resolver: zodResolver(formSchema),
@@ -219,6 +223,29 @@ export default function TransactionForm({
   const values = useWatch({ control });
   const [discard, setDiscard] = useState(false);
   const [issue, setIssue] = useState("");
+  const workspace = useWorkspaceData();
+  const openingRevision = useRef(workspace?.revision);
+  const [originalSearch, setOriginalSearch] = useState("");
+  const [originalPage, setOriginalPage] = useState(1);
+  const originalList = financeApi.useTransactionsQuery(
+    {
+      type: "expense",
+      search: originalSearch.trim() || undefined,
+      event: request.eventId,
+      page: originalPage,
+      pageSize: 20,
+    },
+    { skip: !workspace || values.type !== "refund" },
+  );
+  const refundLedger = workspace
+    ? Array.from(
+        indexById([
+          ...data.transactions,
+          ...(originalList.currentData?.data.related ?? []),
+          ...(originalList.currentData?.data.items ?? []),
+        ]).values(),
+      )
+    : data.transactions;
   const submitted = useRef(false);
   const oldCategory =
     current?.type === "expense" || current?.type === "income"
@@ -247,7 +274,7 @@ export default function TransactionForm({
   );
   const refunds =
     values.type === "refund"
-      ? data.transactions
+      ? refundLedger
           .filter(
             (row): row is Expense =>
               row.type === "expense" &&
@@ -255,7 +282,7 @@ export default function TransactionForm({
               (row.id === values.originalTransactionId ||
                 remainingRefund(
                   row,
-                  data.transactions,
+                  refundLedger,
                   editing ? current?.id : undefined,
                 ) > 0),
           )
@@ -283,11 +310,12 @@ export default function TransactionForm({
     clearErrors();
   };
   function close() {
+    if (isSubmitting) return;
     if (isDirty) setDiscard(true);
     else onClose();
   }
 
-  function save(next: FormValues) {
+  async function save(next: FormValues) {
     if (submitted.current) return;
     const now = new Date().toISOString();
     const amount = rupeesToPaise(next.amount);
@@ -350,9 +378,10 @@ export default function TransactionForm({
         break;
     }
     submitted.current = true;
-    const error = onCommit
-      ? onCommit(row)
-      : run({ kind: "save-transaction", row });
+    const saving = onCommit
+      ? onCommit(row, openingRevision.current)
+      : run({ kind: "save-transaction", row }, editing);
+    const error = saving instanceof Promise ? await saving : saving;
     if (error) {
       setIssue(error);
       submitted.current = false;
@@ -364,7 +393,11 @@ export default function TransactionForm({
   return (
     <FinanceDialog
       title={title}
-      description="Record a demo ledger entry in Indian rupees."
+      description={
+        workspace
+          ? "Record a workspace ledger entry in Indian rupees."
+          : "Record a demo ledger entry in Indian rupees."
+      }
       onClose={close}
     >
       {discard ? (
@@ -415,6 +448,41 @@ export default function TransactionForm({
                 {...register("date")}
               />
             </Field>
+            {values.type === "refund" && workspace && (
+              <div className="finance-form">
+                <label>
+                  Search original expenses
+                  <input
+                    value={originalSearch}
+                    onChange={(e) => {
+                      setOriginalSearch(e.target.value);
+                      setOriginalPage(1);
+                    }}
+                  />
+                </label>
+                {originalList.isFetching && (
+                  <small role="status">Finding expenses…</small>
+                )}
+                <div className="finance-inline">
+                  <Button
+                    disabled={originalPage === 1}
+                    onClick={() => setOriginalPage(originalPage - 1)}
+                  >
+                    Previous expenses
+                  </Button>
+                  <Button
+                    disabled={
+                      originalPage >=
+                      (originalList.currentData?.data.pagination.totalPages ??
+                        1)
+                    }
+                    onClick={() => setOriginalPage(originalPage + 1)}
+                  >
+                    More expenses
+                  </Button>
+                </div>
+              </div>
+            )}
             {values.type === "refund" && (
               <Field
                 name="Original expense"
@@ -441,7 +509,7 @@ export default function TransactionForm({
                       {inr(
                         remainingRefund(
                           row,
-                          data.transactions,
+                          refundLedger,
                           editing ? current?.id : undefined,
                         ),
                       )}{" "}
@@ -649,8 +717,12 @@ export default function TransactionForm({
               Reset
             </Button>
             <Button onClick={close}>Cancel</Button>
-            <Button variant="primary" type="submit">
-              {editing ? "Save changes" : "Add transaction"}
+            <Button variant="primary" type="submit" disabled={isSubmitting}>
+              {isSubmitting
+                ? "Saving…"
+                : editing
+                  ? "Save changes"
+                  : "Add transaction"}
             </Button>
           </div>
         </form>

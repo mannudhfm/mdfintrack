@@ -41,6 +41,8 @@ import {
 import { type Row, type Tx } from "./rows.js";
 import { ledgerPageRows } from "./advanced-rows.js";
 import { idField, mutate, readView, snapshot, type Change } from "./service.js";
+import { paiseNumber } from "../domain/money.js";
+import { transactionCSV } from "../../../frontend/src/features/planning/report-data.js";
 
 export type Guards = { requireAuth: RequestHandler; csrfWrite: RequestHandler };
 const names = z.object({ id: idField.optional() });
@@ -113,6 +115,9 @@ const transactionQuery = rangeQuery.extend({
   category: idField.optional(),
   subcategory: idField.optional(),
   event: idField.optional(),
+  batch: idField.optional(),
+  vendor: idField.optional(),
+  contribution: idField.optional(),
   payment: z.enum(paymentMethods).optional(),
   minPaise: z.coerce.number().int().min(0).max(999999999999).optional(),
   maxPaise: z.coerce.number().int().min(0).max(999999999999).optional(),
@@ -183,6 +188,7 @@ async function pageLedger(
   tx: Tx,
   workspace: string,
   query: z.infer<typeof transactionQuery>,
+  exportAll = false,
 ) {
   if (
     (query.from && query.to && query.from > query.to) ||
@@ -209,6 +215,18 @@ async function pageLedger(
     [
       query.event,
       Prisma.sql`COALESCE(o.event_id,t.event_id)=${query.event ?? ""}`,
+    ],
+    [
+      query.vendor,
+      Prisma.sql`COALESCE(o.vendor_id,t.vendor_id)=${query.vendor ?? ""}`,
+    ],
+    [
+      query.contribution,
+      Prisma.sql`t.contribution_id=${query.contribution ?? ""}`,
+    ],
+    [
+      query.batch,
+      Prisma.sql`EXISTS(SELECT 1 FROM import_row r WHERE r.workspace_id=t.workspace_id AND r.transaction_id=t.id AND r.batch_id=${query.batch ?? ""})`,
     ],
     [query.payment, Prisma.sql`t.payment_method=${query.payment ?? ""}`],
     [
@@ -237,30 +255,75 @@ async function pageLedger(
     filters.push(
       Prisma.sql`(strpos(lower(t.merchant),lower(${query.search}))>0 OR strpos(lower(t.description),lower(${query.search}))>0 OR strpos(lower(t.notes),lower(${query.search}))>0)`,
     );
-  const filter = Prisma.sql`FROM ledger_transaction t LEFT JOIN ledger_transaction o ON o.workspace_id=t.workspace_id AND o.id=t.original_transaction_id WHERE ${Prisma.join(filters, " AND ")}`;
+  const filter = Prisma.sql`FROM ledger_transaction t
+    LEFT JOIN ledger_transaction o ON o.workspace_id=t.workspace_id AND o.id=t.original_transaction_id
+    LEFT JOIN account a ON a.workspace_id=t.workspace_id AND a.id=t.account_id
+    LEFT JOIN category c ON c.workspace_id=t.workspace_id AND c.id=COALESCE(o.category_id,t.category_id)
+    WHERE ${Prisma.join(filters, " AND ")}`;
   const sort = Prisma.raw(
     {
       date: "t.posting_date",
       amount: "t.amount_in_paise",
       merchant: "lower(t.merchant)",
       type: "t.kind",
-      account: "t.account_id",
-      category: "COALESCE(o.category_id,t.category_id)",
+      account: "lower(a.name)",
+      category: "lower(c.name)",
       payment: "t.payment_method",
       description: "lower(t.description)",
     }[query.sort],
   );
   const direction = Prisma.raw(query.direction === "asc" ? "ASC" : "DESC");
+  const order = Prisma.sql`ORDER BY ${sort} ${direction} NULLS LAST,t.created_at DESC,t.id ASC`;
+  if (exportAll) {
+    const matched = await tx.$queryRaw<Row[]>`SELECT t.* ${filter} ${order}`;
+    return {
+      items: await ledgerPageRows(tx, workspace, matched),
+      related: [],
+      summary: undefined,
+      pagination: undefined,
+    };
+  }
   const [count] = await tx.$queryRaw<
-    { total: number }[]
-  >`SELECT COUNT(*)::integer AS total ${filter}`;
-  const rows = await tx.$queryRaw<
-    Row[]
-  >`SELECT t.* ${filter} ORDER BY ${sort} ${direction} NULLS LAST,t.id ASC
+    { total: number; income: string; regular: string; event: string }[]
+  >`SELECT COUNT(*)::integer total,
+    COALESCE(SUM(t.amount_in_paise) FILTER (WHERE t.kind='income'),0)::text income,
+    COALESCE(SUM(CASE WHEN t.kind='refund' THEN -t.amount_in_paise ELSE t.amount_in_paise END)
+      FILTER (WHERE t.kind IN ('expense','refund') AND COALESCE(o.event_id,t.event_id) IS NULL),0)::text regular,
+    COALESCE(SUM(CASE WHEN t.kind='refund' THEN -t.amount_in_paise ELSE t.amount_in_paise END)
+      FILTER (WHERE t.kind IN ('expense','refund') AND COALESCE(o.event_id,t.event_id) IS NOT NULL),0)::text event
+    ${filter}`;
+  const rows = await tx.$queryRaw<Row[]>`SELECT t.* ${filter} ${order}
       LIMIT ${query.pageSize} OFFSET ${(query.page - 1) * query.pageSize}`;
   const total = count?.total ?? 0;
+  const income = paiseNumber(count?.income ?? "0"),
+    regular = paiseNumber(count?.regular ?? "0"),
+    event = paiseNumber(count?.event ?? "0");
+  const ids = rows.flatMap((row) =>
+    typeof row.id === "string" ? [row.id] : [],
+  );
+  const originals = rows.flatMap((row) =>
+    typeof row.original_transaction_id === "string"
+      ? [row.original_transaction_id]
+      : [],
+  );
+  const lookup = [...new Set([...ids, ...originals])];
+  const dependencies = ids.length
+    ? await tx.$queryRaw<Row[]>`
+    SELECT * FROM ledger_transaction WHERE workspace_id=${workspace}::uuid
+      AND (id IN (${Prisma.join(lookup)}) OR original_transaction_id IN (${Prisma.join(lookup)}))
+      AND id NOT IN (${Prisma.join(ids)})
+  `
+    : [];
   return {
     items: await ledgerPageRows(tx, workspace, rows),
+    related: await ledgerPageRows(tx, workspace, dependencies),
+    summary: {
+      income,
+      regular,
+      event,
+      expenses: regular + event,
+      surplus: income - regular - event,
+    },
     pagination: {
       page: query.page,
       pageSize: query.pageSize,
@@ -341,6 +404,44 @@ export function coreApi(db: PrismaClient, guards: Guards, docs: ApiDocs) {
   const router = Router();
   const { read, write, view } = financeRoutes(router, db, guards, docs);
   const queryKeys = Object.keys(transactionQuery.shape);
+  router.get(
+    "/reports/transactions.csv",
+    guards.requireAuth,
+    async (req, res) => {
+      const query = input(transactionQuery, req.query);
+      const { data } = await readView(db, res, (tx, workspace) =>
+        pageLedger(tx, workspace, query, true),
+      );
+      res
+        .set(
+          "Content-Disposition",
+          'attachment; filename="md-fintrack-transactions.csv"',
+        )
+        .type("text/csv")
+        .send(
+          transactionCSV(data.items.map((row) => transactionSchema.parse(row))),
+        );
+    },
+  );
+  docs.add(
+    "/reports/transactions.csv",
+    "get",
+    "Download matching ledger transactions as CSV",
+    { private: true, query: queryKeys, contentType: "text/csv" },
+  );
+  read(
+    "/workspace/view",
+    "Read the workspace dataset or its reference records",
+    async (req, tx, workspace) => {
+      const { ledger } = input(
+        z.object({ ledger: z.enum(["include", "omit"]).default("include") }),
+        req.query,
+      );
+      const current = await snapshot(tx, workspace, ledger === "include");
+      return { dataset: current.data, month: current.month ?? null };
+    },
+    ["ledger"],
+  );
   read(
     "/workspace",
     "Read workspace identity and ledger revision",
@@ -650,6 +751,7 @@ export function coreApi(db: PrismaClient, guards: Guards, docs: ApiDocs) {
         index = indexById(data.transactions),
         entries = withinRange(data.transactions, range),
         today = todayInIndia();
+      const upcomingRange = monthRange(offsetPeriod(month, 1));
       return {
         month,
         summary: summarizeLedger(entries, index),
@@ -658,7 +760,7 @@ export function coreApi(db: PrismaClient, guards: Guards, docs: ApiDocs) {
           .filter((account) => !account.archived && account.type !== "loan")
           .map((account) => ({
             id: account.id,
-            ...summarizeAccount(account, data.transactions, range.to),
+            ...summarizeAccount(account, data.transactions),
           })),
         recent: [...entries]
           .sort(
@@ -676,8 +778,8 @@ export function coreApi(db: PrismaClient, guards: Guards, docs: ApiDocs) {
           };
         }),
         obligations: {
-          recurring: listOccurrences(data, range, today),
-          loans: loanObligations(data, range, today),
+          recurring: listOccurrences(data, upcomingRange, today),
+          loans: loanObligations(data, upcomingRange, today),
         },
       };
     }),
@@ -690,7 +792,10 @@ export function coreApi(db: PrismaClient, guards: Guards, docs: ApiDocs) {
       const query = input(rangeQuery, req.query),
         range = dateRange(query),
         index = indexById(data.transactions),
-        previous = previousRange(range);
+        previous =
+          query.from && query.to
+            ? previousRange(range)
+            : monthRange(offsetPeriod(range.from.slice(0, 7), -1));
       const entries = withinRange(data.transactions, range);
       const totals = summarizeLedger(entries, index, query.scope),
         prior = summarizeLedger(
@@ -708,6 +813,13 @@ export function coreApi(db: PrismaClient, guards: Guards, docs: ApiDocs) {
         categories: [...totalsByCategory(entries, index, query.scope)].map(
           ([id, value]) => ({ id, ...value }),
         ),
+        priorCategories: [
+          ...totalsByCategory(
+            withinRange(data.transactions, previous),
+            index,
+            query.scope,
+          ),
+        ].map(([id, value]) => ({ id, ...value })),
         daily: days.map((date) => ({
           date,
           ...summarizeLedger(

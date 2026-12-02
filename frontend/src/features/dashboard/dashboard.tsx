@@ -19,6 +19,10 @@ import {
   Wallet,
 } from "lucide-react";
 import { useAppSelector } from "@/app/store";
+import { financeApi } from "@/app/finance-api";
+import { apiError, workspaceApi } from "@/app/api";
+import { useWorkspaceData } from "@/app/workspace-context";
+
 import { MonthPicker } from "@/components/common/month-picker";
 import { Button } from "@/components/ui/button";
 import {
@@ -130,25 +134,36 @@ export function Dashboard() {
   const month = useAppSelector((state) => state.workspace.month);
   const data = useAppSelector((state) => state.financial.data);
   const { transactions: ledger, categories, accounts } = data;
+  const authenticated = Boolean(useWorkspaceData());
+  const identity = workspaceApi.useSessionQuery(undefined, {
+    skip: !authenticated,
+  });
+  const official = financeApi.useDashboardQuery(month, {
+    skip: !authenticated,
+  });
+  const view = official.currentData?.data;
   const [transactionOpen, setTransactionOpen] = useState(false);
   const index = indexById(ledger);
   const categoryIndex = indexById(categories);
   const entries = withinRange(ledger, monthRange(month));
   const contributions = contributionIncome(entries);
-  const summary = summarizeLedger(entries, index);
-  const previous = summarizeLedger(
-    withinRange(ledger, monthRange(offsetPeriod(month, -1))),
-    index,
-  );
+  const summary = view?.summary ?? summarizeLedger(entries, index);
+  const previous =
+    view?.trend.at(-2) ??
+    summarizeLedger(
+      withinRange(ledger, monthRange(offsetPeriod(month, -1))),
+      index,
+    );
   const history = Array.from({ length: 6 }, (_, position) => {
     const period = offsetPeriod(month, position - 5);
     return {
       month: period,
       label: monthLabel(period, "MMM"),
-      ...summarizeLedger(withinRange(ledger, monthRange(period)), index),
+      ...(view?.trend[position] ??
+        summarizeLedger(withinRange(ledger, monthRange(period)), index)),
     };
   });
-  const monthlyBudget = budgetOverview(data, month);
+  const monthlyBudget = view?.budget ?? budgetOverview(data, month);
   const budget = monthlyBudget.budget?.amount ?? 0;
   const budgetPercent = budget
     ? Math.round((summary.regular / budget) * 100)
@@ -167,16 +182,13 @@ export function Dashboard() {
     .sort((a, b) => b.percent - a.percent);
   const [showBudgets, setShowBudgets] = useState(false);
   const paymentsMonth = offsetPeriod(month, 1);
-  const upcoming = listOccurrences(
-    data,
-    monthRange(paymentsMonth),
-    dateOnly(new Date()),
+  const upcoming = (
+    view?.obligations.recurring ??
+    listOccurrences(data, monthRange(paymentsMonth), dateOnly(new Date()))
   ).filter(({ status }) => status !== "Paid" && status !== "Skipped");
-  const upcomingLoans = loanObligations(
-    data,
-    monthRange(paymentsMonth),
-    dateOnly(new Date()),
-  );
+  const upcomingLoans =
+    view?.obligations.loans ??
+    loanObligations(data, monthRange(paymentsMonth), dateOnly(new Date()));
   const asOf = monthRange(month).to;
   const outstanding = data.planning.loans.reduce(
     (sum, loan) => sum + loanOutstanding(data, loan, asOf),
@@ -199,12 +211,26 @@ export function Dashboard() {
   const goalPreviews = data.planning.goals
     .filter(({ status }) => status === "Active")
     .slice(0, 3);
-  const recent = [...entries]
-    .sort(
+  const recent = (
+    view?.recent ??
+    [...entries].sort(
       (a, b) =>
         b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt),
     )
-    .slice(0, 6);
+  ).slice(0, 6);
+  if (authenticated && !view)
+    return (
+      <section className="panel finance-storage">
+        {official.isError ? (
+          <p role="alert">
+            {apiError(official.error).message}{" "}
+            <Button onClick={() => void official.refetch()}>Retry</Button>
+          </p>
+        ) : (
+          <p role="status">Loading dashboard…</p>
+        )}
+      </section>
+    );
 
   return (
     <div className="dashboard">
@@ -214,7 +240,12 @@ export function Dashboard() {
             <span /> {monthLabel(month).toUpperCase()} OVERVIEW
           </div>
           <h1>
-            Welcome back, <em>MD.</em>
+            Welcome back,{" "}
+            <em>
+              {authenticated
+                ? (identity.currentData?.user.name.split(" ")[0] ?? "") + "."
+                : "MD."}
+            </em>
           </h1>
           <p>Here’s where your money stands this month.</p>
           {contributions > 0 && (
@@ -676,7 +707,9 @@ export function Dashboard() {
               .filter(({ archived, type }) => !archived && type !== "loan")
               .map((account) => {
                 const Icon = accountIcons[account.type];
-                const balance = summarizeAccount(account, ledger);
+                const balance =
+                  view?.accounts.find((row) => row.id === account.id) ??
+                  summarizeAccount(account, ledger);
                 return (
                   <li key={account.id}>
                     <span className="list-icon blue">
@@ -724,7 +757,8 @@ export function Dashboard() {
         </section>
       </div>
       <footer className="dashboard-footer">
-        <Receipt size={14} /> MD FinTrack · Demo data
+        <Receipt size={14} /> MD FinTrack ·{" "}
+        {authenticated ? "Your workspace" : "Demo data"}
       </footer>
       {transactionOpen && (
         <Suspense

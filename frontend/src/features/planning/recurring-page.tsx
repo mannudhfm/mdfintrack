@@ -1,7 +1,13 @@
 import { lazy, Suspense, useState } from "react";
 import { nanoid } from "@reduxjs/toolkit";
 import { addDays, parseISO } from "date-fns";
-import { useAppSelector, useAppStore } from "@/app/store";
+import { useAppSelector } from "@/app/store";
+import {
+  request,
+  pathPart,
+  transactionPayload,
+  usePlanningCommit,
+} from "@/app/financial-actions";
 import { Link } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import {
@@ -44,7 +50,7 @@ const views = ["Upcoming", "Calendar", "Payment history"] as const;
 export function RecurringPage() {
   const data = useAppSelector((s) => s.financial.data),
     month = useAppSelector((s) => s.workspace.month),
-    store = useAppStore();
+    save = usePlanningCommit();
   const [view, setView] = useState<(typeof views)[number]>("Upcoming");
   const [editor, setEditor] = useState<RecurringItem | "new">();
   const [category, setCategory] = useState("");
@@ -91,13 +97,38 @@ export function RecurringPage() {
     ({ type, archived }) => type !== "loan" && !archived,
   );
   const close = () => setAction(undefined);
-  function commit(row: RecurringOccurrence, operation: OccurrenceAction) {
-    return store.commitPlanning((state) =>
-      updateOccurrence(state, row, operation),
+  function commit(
+    row: RecurringOccurrence,
+    operation: OccurrenceAction,
+    revision?: number,
+  ) {
+    const { type } = operation;
+    const posting =
+      type === "record" ? transactionPayload(operation.transaction) : undefined;
+    const { type: postedType, ...payment } = posting ?? {};
+    void postedType;
+    const body =
+      type === "record"
+        ? { action: type, payment }
+        : type === "link"
+          ? { action: type, transactionId: operation.transactionId }
+          : type === "reschedule"
+            ? { action: type, due: operation.due }
+            : { action: type };
+    return save(
+      request(
+        "recurring/" + pathPart(row.itemId) + "/occurrences/" + row.scheduled,
+        "POST",
+        body,
+      ),
+      (state) => updateOccurrence(state, row, operation),
+      revision,
     );
   }
-  const direct = (row: RecurringOccurrence, operation: OccurrenceAction) =>
-    setError(commit(row, operation) ?? "");
+  const direct = async (
+    row: RecurringOccurrence,
+    operation: OccurrenceAction,
+  ) => setError((await commit(row, operation)) ?? "");
   const links = action
     ? data.transactions.filter(
         (row) =>
@@ -327,21 +358,19 @@ export function RecurringPage() {
                   </Button>
                   <Button
                     variant="ghost"
-                    onClick={() =>
+                    onClick={async () => {
+                      const status =
+                        item.status === "Active" ? "Paused" : "Active";
                       setError(
-                        store.commitPlanning((state) =>
-                          saveRecurring(
-                            state,
-                            {
-                              ...item,
-                              status:
-                                item.status === "Active" ? "Paused" : "Active",
-                            },
-                            today,
-                          ),
-                        ) ?? "",
-                      )
-                    }
+                        (await save(
+                          request("recurring/" + pathPart(item.id), "PATCH", {
+                            status,
+                          }),
+                          (state) =>
+                            saveRecurring(state, { ...item, status }, today),
+                        )) ?? "",
+                      );
+                    }}
                   >
                     {item.status === "Active" ? "Pause" : "Activate"}
                   </Button>
@@ -360,7 +389,7 @@ export function RecurringPage() {
           title={current ? "Edit recurring item" : "Add recurring item"}
           description="A schedule creates future commitments. A posted or matched payment creates the actual expense."
           onClose={() => setEditor(undefined)}
-          onSave={(f) => {
+          onSave={(f, revision) => {
             const values = recurringSchema.safeParse({
               id: current?.id ?? nanoid(),
               name: field(f, "name"),
@@ -383,11 +412,18 @@ export function RecurringPage() {
               status: field(f, "status"),
               subscription: checked(f, "subscription"),
             });
-            return values.success
-              ? store.commitPlanning((state) =>
-                  saveRecurring(state, values.data, today),
-                )
-              : "Enter a valid amount, schedule, category, and account.";
+            if (!values.success)
+              return "Enter a valid amount, schedule, category, and account.";
+            const { id, ...body } = values.data;
+            return save(
+              request(
+                current ? "recurring/" + pathPart(id) : "recurring",
+                current ? "PATCH" : "POST",
+                body,
+              ),
+              (state) => saveRecurring(state, values.data, today),
+              revision,
+            );
           }}
         >
           <div className="finance-fields">
@@ -603,8 +639,8 @@ export function RecurringPage() {
               paymentMethod: action.item.paymentMethod,
             }}
             onClose={close}
-            onCommit={(transaction) =>
-              commit(action.row, { type: "record", transaction })
+            onCommit={(transaction, revision) =>
+              commit(action.row, { type: "record", transaction }, revision)
             }
           />
         </Suspense>
@@ -615,11 +651,15 @@ export function RecurringPage() {
           description="Link a ledger entry without adding another transaction."
           onClose={close}
           label="Link payment"
-          onSave={(f) =>
-            commit(action.row, {
-              type: "link",
-              transactionId: field(f, "transaction"),
-            })
+          onSave={(f, revision) =>
+            commit(
+              action.row,
+              {
+                type: "link",
+                transactionId: field(f, "transaction"),
+              },
+              revision,
+            )
           }
         >
           <label>
@@ -641,8 +681,12 @@ export function RecurringPage() {
           title="Reschedule occurrence"
           description="The occurrence keeps its original identity when the due date changes."
           onClose={close}
-          onSave={(f) =>
-            commit(action.row, { type: "reschedule", due: field(f, "date") })
+          onSave={(f, revision) =>
+            commit(
+              action.row,
+              { type: "reschedule", due: field(f, "date") },
+              revision,
+            )
           }
         >
           <label>

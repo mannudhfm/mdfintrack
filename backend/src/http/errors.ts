@@ -45,9 +45,15 @@ export function errorHandler(logger: Logger): ErrorRequestHandler {
     const details = error as {
       code?: string;
       type?: string;
-      meta?: { code?: string };
+      meta?: {
+        code?: string;
+        driverAdapterError?: { cause?: { originalCode?: string } };
+      };
     } | null;
-    const dbCode = details?.meta?.code ?? details?.code;
+    const dbCode =
+      details?.meta?.driverAdapterError?.cause?.originalCode ??
+      details?.meta?.code ??
+      details?.code;
     const known =
       error instanceof ApiError
         ? error

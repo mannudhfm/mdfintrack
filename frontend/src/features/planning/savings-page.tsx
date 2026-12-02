@@ -9,7 +9,9 @@ import {
   Target,
 } from "lucide-react";
 import { useState } from "react";
-import { useAppSelector, useAppStore } from "@/app/store";
+import { useAppSelector } from "@/app/store";
+import { request, pathPart, usePlanningCommit } from "@/app/financial-actions";
+
 import {
   EmptyState,
   PageHeader,
@@ -56,7 +58,7 @@ type Funding = (typeof actions)[number];
 
 export function SavingsPage() {
   const data = useAppSelector((s) => s.financial.data),
-    store = useAppStore();
+    commit = usePlanningCommit();
   const [editor, setEditor] = useState<SavingsGoal | "new">();
   const [fund, setFund] = useState<SavingsGoal>();
   const [action, setAction] = useState<Funding>("Reserve funds");
@@ -293,7 +295,7 @@ export function SavingsPage() {
           title={goal ? "Edit goal" : "Create savings goal"}
           description="A goal tracks reserved funds from your asset accounts."
           onClose={() => setEditor(undefined)}
-          onSave={(f) => {
+          onSave={(f, revision) => {
             const parsed = savingsGoalSchema.safeParse({
               id: goal?.id ?? nanoid(),
               name: field(f, "name"),
@@ -313,28 +315,37 @@ export function SavingsPage() {
               entry = parsed.data;
             if (field(f, "initial") && (initial === null || initial < 0))
               return "Enter a valid initial allocation.";
-            return store.commitPlanning((state) => {
-              const updated = {
-                ...state,
-                planning: {
-                  ...state.planning,
-                  goals: upsert(state.planning.goals, entry),
-                },
-              };
-              if (initial && initial > 0)
-                return entry.linkedAccountId
-                  ? allocateSavings(updated, {
-                      id: nanoid(),
-                      goalId: entry.id,
-                      accountId: entry.linkedAccountId,
-                      amount: initial,
-                      date: entry.start,
-                      kind: "reserve",
-                      notes: "Initial allocation",
-                    })
-                  : "Choose a linked account for the initial allocation.";
-              return { data: updated, message: "Savings goal saved." };
-            });
+            const { id, ...goalBody } = entry;
+            return commit(
+              request(
+                goal ? "savings/" + pathPart(id) : "savings",
+                goal ? "PATCH" : "POST",
+                { ...goalBody, initial: initial || undefined },
+              ),
+              (state) => {
+                const updated = {
+                  ...state,
+                  planning: {
+                    ...state.planning,
+                    goals: upsert(state.planning.goals, entry),
+                  },
+                };
+                if (initial && initial > 0)
+                  return entry.linkedAccountId
+                    ? allocateSavings(updated, {
+                        id: nanoid(),
+                        goalId: entry.id,
+                        accountId: entry.linkedAccountId,
+                        amount: initial,
+                        date: entry.start,
+                        kind: "reserve",
+                        notes: "Initial allocation",
+                      })
+                    : "Choose a linked account for the initial allocation.";
+                return { data: updated, message: "Savings goal saved." };
+              },
+              revision,
+            );
           }}
         >
           <div className="finance-fields">
@@ -451,7 +462,7 @@ export function SavingsPage() {
           title={"Manage funds · " + fund.name}
           description="Reservations and releases are tracked separately from the ledger."
           onClose={() => setFund(undefined)}
-          onSave={(f) => {
+          onSave={(f, revision) => {
             const transfer = eligibleTransfers.find(
               ({ id }) => id === field(f, "transfer"),
             );
@@ -472,12 +483,20 @@ export function SavingsPage() {
               return "Choose valid funding details.";
             if (action === "Transfer and reserve" && !fund.linkedAccountId)
               return "Set a linked account on the goal first.";
-            return store.commitPlanning((state) =>
-              allocateSavings(
-                state,
-                parsed.data,
-                field(f, "counterpart") || undefined,
-              ),
+            const { id, goalId, ...allocation } = parsed.data;
+            void id;
+            return commit(
+              request("savings/" + pathPart(goalId) + "/allocations", "POST", {
+                ...allocation,
+                counterpartId: field(f, "counterpart") || undefined,
+              }),
+              (state) =>
+                allocateSavings(
+                  state,
+                  parsed.data,
+                  field(f, "counterpart") || undefined,
+                ),
+              revision,
             );
           }}
         >

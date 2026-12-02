@@ -51,9 +51,13 @@ Phase 5 can define server-side schemas and transactional APIs, authenticated wor
 - **5D.** Core ledger commands shared with the browser, versioned financial APIs, PostgreSQL pagination, dashboard summaries, and monthly reporting.
 - **5E.** Events, contributions, demo statement import and undo, budgeting, recurring payments, savings, loans, reports, and settings. See the [REST API contract](API.md).
 
-## Proposed Phase 5F–5G
+## Phase 5F–5G
 
 - **5F.** Add RTK Query and an authenticated app shell with login, registration, session expiry, and protected routing. Connect financial features in sequence, invalidate ledger-derived reads after committed mutations, handle 412 conflicts, and keep authenticated API responses and cached sessions out of PWA storage. Verify isolation and desktop, tablet, and mobile behavior in both themes.
 - **5G.** Add explicit browser dataset preview and one-time import, then add workspace JSON export and validated restore. Validate stable IDs, versions, ownership, totals, and cross-record references in a locked transaction. Record dataset fingerprints, retain a recoverable browser backup, and keep demo data isolated. Exercise repeat safety, rollback, and restore with real PostgreSQL.
 
-Obtain explicit approval before starting 5F.
+See [full-stack architecture and verification](FULL_STACK.md) for routes, cache invalidation, and the migration and restore workflow.
+
+## Proposed Phase 5H
+
+Review authentication, CSRF, authorization, backup limits, and private-cache handling. Profile ledger projections and query plans against larger synthetic datasets. Expand accessibility checks, cover concurrency and failure recovery through the browser, and run a final regression and release-readiness pass. Obtain explicit approval before 5H.
