@@ -4,6 +4,8 @@ MD FinTrack is a personal finance tracker for Indian households. Phase 4 adds bu
 
 MD FinTrack offers a signed-in PostgreSQL workspace and a separate browser-local demo. See [local development](docs/LOCAL_DEVELOPMENT.md), the [REST API](docs/API.md), and the [database schema and ERD](docs/DATABASE_SCHEMA.md).
 
+The [security review](docs/SECURITY_REVIEW.md), [performance results](docs/PERFORMANCE.md), [recovery guide](docs/RECOVERY.md), and [production checklist](docs/PRODUCTION_READINESS.md) cover release verification and operating limits.
+
 ## Local development
 
 Use Node.js 22.12 or newer from a supported LTS line and npm. In Windows PowerShell, the `npm.cmd` shim works with the default restrictive execution policy.

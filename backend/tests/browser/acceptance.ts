@@ -4,17 +4,37 @@ import { once } from "node:events";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { chromium, type Browser, type Page } from "playwright-core";
+import axe from "axe-core";
+import {
+  chromium,
+  firefox,
+  webkit,
+  type Browser,
+  type Page,
+} from "playwright-core";
 import { preview, type PreviewServer } from "vite";
 import { createApiFixture, demoPassword } from "../support/api.js";
 
 const web = "http://127.0.0.1:15173";
+const browsers = { chromium, firefox, webkit };
+const engine = process.env.MDFINTRACK_BROWSER ?? "chromium";
+if (engine !== "chromium" && engine !== "firefox" && engine !== "webkit")
+  throw Error("Choose chromium, firefox, or webkit in MDFINTRACK_BROWSER.");
+const browserType = browsers[engine];
+const scanAccessibility = process.env.MDFINTRACK_AXE === "1";
+const accessibility: string[] = [];
+type RetryReply = {
+  key: string | string[] | undefined;
+  status: number | undefined;
+  replayed: string | string[] | undefined;
+};
+let retryProbe: RetryReply[] | undefined;
 const executablePath = [
   process.env.MDFINTRACK_CHROME_BINARY,
   "C:/Program Files/Google/Chrome/Application/chrome.exe",
   "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
 ].find((path): path is string => Boolean(path && existsSync(path)));
-if (!executablePath)
+if (engine === "chromium" && !executablePath)
   throw Error(
     "Set MDFINTRACK_CHROME_BINARY to a Chromium-based browser binary.",
   );
@@ -29,8 +49,47 @@ let browser: Browser | undefined,
 const report = (message: string) => console.log("Passed " + message);
 const waitDashboard = (page: Page) =>
   page.getByRole("heading", { name: /Welcome back/ }).waitFor();
-const waitRoute = (page: Page, name: string | RegExp) =>
-  page.getByRole("heading", { name, level: 1 }).waitFor();
+async function waitRoute(page: Page, name: string | RegExp) {
+  try {
+    await page.getByRole("heading", { name, level: 1 }).waitFor();
+  } catch (cause) {
+    const headings = await page
+      .getByRole("heading", { level: 1 })
+      .allTextContents();
+    throw Error(
+      "Expected heading " +
+        name +
+        " at " +
+        page.url() +
+        ". Found " +
+        JSON.stringify(headings),
+      { cause },
+    );
+  }
+}
+async function scan(page: Page, location: string) {
+  if (!scanAccessibility) return;
+  await page.evaluate(axe.source);
+  const violations = await page.evaluate(async () => {
+    const browserAxe = (window as Window & { axe?: typeof axe }).axe;
+    if (!browserAxe) throw Error("Accessibility scanner did not load.");
+    const result = await browserAxe.run({
+      runOnly: {
+        type: "tag",
+        values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"],
+      },
+    });
+    return result.violations.map(({ id, nodes }) => ({
+      id,
+      targets: nodes.map((node) => node.target.join(" ")),
+    }));
+  });
+  for (const violation of violations) {
+    const result = location + " " + JSON.stringify(violation);
+    accessibility.push(result);
+    console.log("Accessibility finding " + result);
+  }
+}
 async function fetchData(page: Page, path: string) {
   const response = await page.request.get(web + "/api/v1" + path);
   assert.equal(response.status(), 200, path);
@@ -134,19 +193,8 @@ async function verifyConflictsAndRetries(page: Page) {
 
   await visit(page, "/");
   await waitDashboard(page);
-  const endpoint = web + "/api/v1/transactions";
-  const keys: string[] = [];
-  await page.route(endpoint, async (route) => {
-    if (route.request().method() !== "POST") return route.continue();
-    keys.push(route.request().headers()["idempotency-key"] ?? "");
-    const result = await route.fetch();
-    assert.equal(result.status(), 201);
-    if (keys.length === 1) await route.abort("failed");
-    else {
-      assert.equal(result.headers()["idempotency-replayed"], "true");
-      await route.fulfill({ response: result });
-    }
-  });
+  const replies: RetryReply[] = [];
+  retryProbe = replies;
   try {
     await page
       .getByRole("button", { name: "Add transaction", exact: true })
@@ -168,16 +216,19 @@ async function verifyConflictsAndRetries(page: Page) {
       .getByRole("button", { name: "Add transaction", exact: true })
       .click();
     await dialog.waitFor({ state: "hidden" });
-    assert.equal(keys.length, 2);
-    assert(keys[0]);
-    assert.equal(keys[0], keys[1]);
+    assert.equal(replies.length, 2);
+    assert(replies[0]?.key);
+    assert.equal(replies[0].key, replies[1]?.key);
+    assert.equal(replies[0].status, 201);
+    assert.equal(replies[1]?.status, 201);
+    assert.equal(replies[1]?.replayed, "true");
     const rows = await fetchData(
       page,
       "/transactions?search=Browser%20retry%20fixture",
     );
     assert.equal(rows.data.pagination.total, 1);
   } finally {
-    await page.unroute(endpoint);
+    retryProbe = undefined;
   }
   report("stale draft protection and replay after losing a committed response");
 }
@@ -197,6 +248,7 @@ async function layout(page: Page, backup: Buffer) {
         name + " overflow at " + width,
       );
     }
+    await scan(page, name);
     await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
     await dialog.waitFor({ state: "hidden" });
   }
@@ -207,11 +259,13 @@ async function layout(page: Page, backup: Buffer) {
     ["/categories", "Categories"],
     ["/monthly-expenses", "Monthly Expenses"],
     ["/events", "Events & Functions"],
+    ["/events/family-celebration", "Family Celebration"],
     ["/import", "Statement Import"],
     ["/budgets", "Budgets"],
     ["/recurring", "Recurring Expenses"],
     ["/goals", "Savings Goals"],
     ["/loans", "Loans & Debts"],
+    ["/loans/demo-vehicle-loan", "Demo vehicle financing"],
     ["/reports", "Reports & Insights"],
     ["/settings", "Settings"],
     ["/settings/security", "Account and security"],
@@ -245,9 +299,12 @@ async function layout(page: Page, backup: Buffer) {
         );
         assert.equal(shell.style, theme, path + " theme");
       }
+      await scan(page, path + " " + theme);
       if (path === "/") {
         await page.setViewportSize({ width: 320, height: 900 });
         const toggle = page.getByRole("button", { name: "Open navigation" });
+        const target = await toggle.boundingBox();
+        assert(target && target.width >= 24 && target.height >= 24);
         const menu = page.getByRole("dialog", {
           name: "MD FinTrack",
           exact: true,
@@ -284,7 +341,7 @@ async function layout(page: Page, backup: Buffer) {
       }
     }
   }
-  report("16 routes and both data dialogs at six widths in both themes");
+  report("18 routes and both data dialogs at six widths in both themes");
   report(
     "mobile navigation, Escape dismissal, and focus restoration in both themes",
   );
@@ -503,11 +560,35 @@ try {
       proxy: {
         "/api": {
           target: "http://127.0.0.1:" + endpoint.port,
+          configure(proxy) {
+            // Drop the first response after Express commits, independently of browser interception.
+            proxy.on("proxyRes", (upstream, request, response) => {
+              if (
+                !retryProbe ||
+                request.method !== "POST" ||
+                request.url !== "/api/v1/transactions"
+              )
+                return;
+              retryProbe.push({
+                key: request.headers["idempotency-key"],
+                status: upstream.statusCode,
+                replayed: upstream.headers["idempotency-replayed"],
+              });
+              if (retryProbe.length === 1 && upstream.statusCode === 201) {
+                upstream.resume();
+                response.destroy();
+              }
+            });
+          },
         },
       },
     },
   });
-  browser = await chromium.launch({ headless: true, executablePath });
+  browser = await browserType.launch({
+    headless: true,
+    executablePath: engine === "chromium" ? executablePath : undefined,
+  });
+  console.log(engine + " " + browser.version());
   const a = await browser.newContext({
     viewport: { width: 1440, height: 900 },
   });
@@ -692,10 +773,16 @@ try {
   await verifyTransfersAndRefunds(second);
   await verifyAdvancedWorkflows(second);
   await layout(second, bytes);
+  const sibling = await a.newPage();
+  await visit(sibling, "/");
+  await waitDashboard(sibling);
+  await p.bringToFront();
   await visit(p, "/settings/security");
   await waitRoute(p, "Account and security");
   await p.getByRole("button", { name: "Sign out", exact: true }).click();
   await waitRoute(p, "Sign in");
+  await waitRoute(sibling, "Sign in");
+  await sibling.close();
   assert.equal((await p.request.get(web + "/api/v1/workspace")).status(), 401);
   await p.goBack();
   assert.equal(
@@ -703,17 +790,13 @@ try {
     0,
   );
   assert.deepEqual(errors, []);
-  report("server logout and protected history");
+  report("server and cross-tab logout and protected history");
 
   await visit(second, "/");
   await waitDashboard(second);
-  await second.evaluate(async () => {
-    await navigator.serviceWorker.ready;
-  });
-  if (
-    !(await second.evaluate(() => Boolean(navigator.serviceWorker.controller)))
-  )
-    await second.reload();
+  await second.waitForFunction(() =>
+    Boolean(navigator.serviceWorker?.controller),
+  );
   await waitDashboard(second);
   const cache = await second.evaluate(async () => {
     const keys = await caches.keys();
@@ -730,26 +813,28 @@ try {
   assert(cache.every((path) => !path.startsWith("/api")));
   const manifest = await second.request.get(web + "/manifest.webmanifest");
   assert.equal((await manifest.json()).display, "standalone");
-  const installProfile = await chromium.launchPersistentContext("", {
-    headless: true,
-    executablePath,
-  });
-  try {
-    const installPage =
-      installProfile.pages()[0] ?? (await installProfile.newPage());
-    await visit(installPage, "/demo");
-    await waitDashboard(installPage);
-    await installPage.evaluate(async () => {
-      await navigator.serviceWorker.ready;
+  if (engine === "chromium") {
+    const installProfile = await chromium.launchPersistentContext("", {
+      headless: true,
+      executablePath,
     });
-    const cdp = await installProfile.newCDPSession(installPage);
-    const installable = await cdp.send("Page.getInstallabilityErrors");
-    assert.deepEqual(installable.installabilityErrors, []);
-    await cdp.detach();
-  } finally {
-    await installProfile.close();
+    try {
+      const installPage =
+        installProfile.pages()[0] ?? (await installProfile.newPage());
+      await visit(installPage, "/demo");
+      await waitDashboard(installPage);
+      await installPage.evaluate(async () => {
+        await navigator.serviceWorker.ready;
+      });
+      const cdp = await installProfile.newCDPSession(installPage);
+      const installable = await cdp.send("Page.getInstallabilityErrors");
+      assert.deepEqual(installable.installabilityErrors, []);
+      await cdp.detach();
+    } finally {
+      await installProfile.close();
+    }
+    report("PWA installability in a regular Chromium profile");
   }
-  report("PWA installability in a regular Chromium profile");
 
   await second.bringToFront();
   await second
@@ -868,6 +953,10 @@ try {
     401,
   );
   report("idle session expiration clears the protected workspace");
+  if (scanAccessibility) {
+    assert.equal(accessibility.length, 0, accessibility.join("\n"));
+    report("WCAG 2.0 and 2.1 A and AA automated accessibility checks");
+  }
   await a.close();
   await b.close();
 } finally {

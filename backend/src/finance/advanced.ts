@@ -44,7 +44,14 @@ import {
   todayInIndia,
   type Guards,
 } from "./core.js";
-import { idField, readView, snapshot, type Change } from "./service.js";
+import {
+  idField,
+  readView,
+  snapshot,
+  workspacePreferences,
+  type Change,
+} from "./service.js";
+import { rows, workspacePrefs } from "./rows.js";
 import {
   saveRecurring,
   updateOccurrence,
@@ -1091,10 +1098,11 @@ export function advancedApi(db: PrismaClient, guards: Guards, docs: ApiDocs) {
         where: { user_id: member.user_id },
         select: { theme: true, sidebar: true },
       });
-      const current = await snapshot(tx, workspace);
+      const [stored] = await rows(tx, workspace, workspacePrefs);
+      const current = workspacePreferences(stored);
       return {
         appearance: preferences,
-        financial: current.data.planning.preferences,
+        financial: current.financial,
         month: current.month ?? null,
       };
     },

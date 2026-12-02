@@ -16,16 +16,24 @@ export function createApp({
   checkDatabase,
   logger,
   development = false,
+  trustLoopbackProxy = false,
   auth,
 }: {
   checkDatabase: () => Promise<void>;
   logger: Logger;
   development?: boolean;
+  trustLoopbackProxy?: boolean;
   auth?: AuthConfig & { db: PrismaClient };
 }) {
   const app = express();
   const docs = apiDocs();
   app.disable("x-powered-by");
+  if (trustLoopbackProxy)
+    app.set(
+      "trust proxy",
+      (address: string, hop: number) =>
+        hop === 0 && ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(address),
+    );
   app.use((req, res, next) => {
     const start = process.hrtime.bigint();
     const requestId = randomUUID();

@@ -8,19 +8,22 @@ import { assertTestDatabase, testDatabaseUrl } from "./test-database.js";
 
 export const origin = "http://127.0.0.1:5000";
 export const demoPassword = "Fixture wallet password 24501";
-export function createApiFixture(configuredOrigin = origin) {
+export function createApiFixture(
+  configuredOrigin = origin,
+  { secure = false, development = true } = {},
+) {
   const db = createDatabase(testDatabaseUrl(process.env.TEST_DATABASE_URL));
   const users = new Map<string, string>();
   const requests = new Set<string>();
   const app = createApp({
     checkDatabase: async () => {},
     logger: pino({ level: "silent" }),
-    development: true,
+    development,
     auth: {
       db: db.prisma,
       origin: configuredOrigin,
       secret: randomBytes(32).toString("hex"),
-      secure: false,
+      secure,
     },
   });
   async function verify() {

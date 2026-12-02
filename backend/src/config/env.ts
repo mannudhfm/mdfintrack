@@ -31,6 +31,10 @@ const configSchema = z.object({
     .string()
     .regex(/^[\da-f]{64}$/i)
     .optional(),
+  TRUST_LOOPBACK_PROXY: z
+    .enum(["true", "false"])
+    .default("false")
+    .transform((value) => value === "true"),
   LOG_LEVEL: z
     .enum(["error", "warn", "info", "debug", "silent"])
     .default("info"),

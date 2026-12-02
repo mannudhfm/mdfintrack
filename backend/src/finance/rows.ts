@@ -84,6 +84,20 @@ export async function rows(tx: Tx, workspace: string, spec: Codec) {
 }
 const rowKey = (spec: Codec, row: Row) =>
   JSON.stringify(spec.key.map((key) => row[key]));
+
+function* batches(spec: Codec, values: Row[], deleting: boolean) {
+  // Keep refunds and originals in separate statements in dependency order.
+  const groups =
+    spec.table === "ledger_transaction"
+      ? [deleting, !deleting].map((refund) =>
+          values.filter((row) => (row.kind === "refund") === refund),
+        )
+      : [values];
+  for (const group of groups)
+    for (let start = 0; start < group.length; start += 500)
+      yield JSON.stringify(group.slice(start, start + 500));
+}
+
 export async function syncRows(
   tx: Tx,
   workspace: string,
@@ -98,19 +112,24 @@ export async function syncRows(
   const desired = new Map(
     after.map((row) => [rowKey(spec, row as Row), row as Row]),
   );
+  const table = ident(spec.table);
   if (operation === "delete") {
-    const ordered = [...current].sort(
-      (a, b) => Number(b[1].type === "refund") - Number(a[1].type === "refund"),
-    );
-    for (const [key, row] of ordered)
-      if (!desired.has(key)) {
-        const values = encode(spec, row);
-        const conditions = spec.key.map(
-          (column) =>
-            Prisma.sql`${ident(spec.fields[column]!)}::text=${String(values[spec.fields[column]!])}`,
-        );
-        await tx.$executeRaw`DELETE FROM ${ident(spec.table)} WHERE workspace_id=${workspace}::uuid AND ${Prisma.join(conditions, " AND ")}`;
-      }
+    const removed = [...current]
+      .filter(([key]) => !desired.has(key))
+      .map(([, row]) => encode(spec, row));
+    const conditions = spec.key.map((key) => {
+      const column = ident(spec.fields[key]!);
+      return Prisma.sql`target.${column}=old.${column}`;
+    });
+    const match = conditions.length
+      ? Prisma.sql`AND ${Prisma.join(conditions, " AND ")}`
+      : Prisma.empty;
+    for (const batch of batches(spec, removed, true))
+      await tx.$executeRaw`
+        DELETE FROM ${table} AS target
+        USING jsonb_populate_recordset(NULL::${table},${batch}::jsonb) AS old
+        WHERE target.workspace_id=${workspace}::uuid ${match}
+      `;
     return;
   }
   const keys = ["workspace_id", ...spec.key.map((key) => spec.fields[key]!)];
@@ -123,10 +142,8 @@ export async function syncRows(
   const update = set.length
     ? Prisma.sql`DO UPDATE SET ${Prisma.join(set)}`
     : Prisma.sql`DO NOTHING`;
-  const ordered = [...desired].sort(
-    (a, b) => Number(a[1].type === "refund") - Number(b[1].type === "refund"),
-  );
-  for (const [key, row] of ordered) {
+  const changed: Row[] = [];
+  for (const [key, row] of desired) {
     const previous = current.get(key);
     const values = encode(spec, row);
     if (
@@ -134,13 +151,15 @@ export async function syncRows(
       JSON.stringify(encode(spec, previous)) === JSON.stringify(values)
     )
       continue;
+    changed.push(values);
+  }
+  for (const batch of batches(spec, changed, false))
     await tx.$executeRaw`
-      INSERT INTO ${ident(spec.table)} (workspace_id,${columns})
+      INSERT INTO ${table} (workspace_id,${columns})
       SELECT ${workspace}::uuid,${columns}
-      FROM jsonb_populate_record(NULL::${ident(spec.table)},${JSON.stringify(values)}::jsonb)
+      FROM jsonb_populate_recordset(NULL::${table},${batch}::jsonb)
       ON CONFLICT (${target}) ${update}
     `;
-  }
 }
 export const workspaceRevision = (value: bigint) =>
   paiseNumber(value, MAX_SAFE_PAISE);

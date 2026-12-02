@@ -13,8 +13,9 @@ Use npm, Vite, Tailwind CSS, React Router, Redux Toolkit, Recharts, Lucide, Reac
 - Validate a full import or undo, save through the versioned repository, and publish the resulting state to Redux only after the save succeeds.
 - Keep recurring occurrences, goal reservations, and simulations separate from booked movements. A loan owns one liability account. Disbursement and principal repayment use paired transfers, and interest and fees use regular expenses.
 - Commit grouped planning mutations, imports, reversals, and authenticated restore on the server before publishing success. Demo operations commit through the browser repository. Reset is a demo-only action.
-- Obtain approval before Phase 5H. Leave the local repository without remotes unless the user requests one.
+- Obtain approval before Phase 6. Leave the local repository without remotes unless the user requests one.
 - Every server financial mutation must run through `withWorkspaceWrite` after authorization. Use its transaction client for all workspace-qualified reads and writes, including idempotency and audit records. Keep network calls outside the lock.
 - Keep integration tests on the isolated PostgreSQL test service. Verify the live test database and restricted role before fixtures or cleanup. Keep runtime and migration credentials separate.
+- Use the isolated test service for benchmarks and recovery drills. Run deliberate PostgreSQL downtime checks in a separate test window.
 
 Start with [README](README.md), [product requirements](docs/PRODUCT_REQUIREMENTS.md), [UI design](docs/UI_DESIGN.md), [design system](docs/DESIGN_SYSTEM.md), [implementation plan](docs/IMPLEMENTATION_PLAN.md), and [project status](docs/PROJECT_STATUS.md). Update status when scope, verification, or known issues change.

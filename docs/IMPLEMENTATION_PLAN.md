@@ -58,6 +58,10 @@ Phase 5 can define server-side schemas and transactional APIs, authenticated wor
 
 See [full-stack architecture and verification](FULL_STACK.md) for routes, cache invalidation, and the migration and restore workflow.
 
-## Proposed Phase 5H
+## Phase 5H
 
-Review authentication, CSRF, authorization, backup limits, and private-cache handling. Profile ledger projections and query plans against larger synthetic datasets. Expand accessibility checks, cover concurrency and failure recovery through the browser, and run a final regression and release-readiness pass. Obtain explicit approval before 5H.
+Review authentication, CSRF, authorization, backup limits, and private-cache handling. Profile ledger projections and query plans against larger synthetic datasets. Expand accessibility checks, cover concurrency and failure recovery through the browser, and run a final regression and release-readiness pass. [Security review](SECURITY_REVIEW.md) · [Production readiness](PRODUCTION_READINESS.md)
+
+## Proposed Phase 6
+
+First address the release gates and large-ledger recovery limits documented in Phase 5H. With explicit approval, define a statement extraction contract, select the first bank formats, and test extraction against sanitized fixtures. Keep user review, duplicate detection, stable source references, and atomic ledger approval in the existing workflow. Confirm format coverage and privacy requirements before adding any external processing.

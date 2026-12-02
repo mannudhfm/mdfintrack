@@ -2,10 +2,42 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, it, expect } from "vitest";
 import { createApiFixture } from "../support/api.js";
 import { api, asset, expense, write } from "../support/finance.js";
+import { todayInIndia } from "../../src/finance/core.js";
 
 const suite = createApiFixture();
 beforeAll(suite.verify);
 afterAll(suite.close);
+
+it("keeps date-only postings on their original side of the India month boundary", async () => {
+  expect(todayInIndia(new Date("2026-11-30T18:29:59Z"))).toBe("2026-11-30");
+  expect(todayInIndia(new Date("2026-11-30T18:30:00Z"))).toBe("2026-12-01");
+  const member = await suite.register();
+  await write(member, "post", "/accounts", asset("cash")).expect(201);
+  for (const [id, date, amount, revision] of [
+    ["november-posting", "2026-11-30", 120, 1],
+    ["december-posting", "2026-12-01", 345, 2],
+  ] as const)
+    await write(
+      member,
+      "post",
+      "/transactions",
+      { ...expense(id, amount), date },
+      revision,
+    ).expect(201);
+  for (const [month, date, amount] of [
+    ["2026-11", "2026-11-30", 120],
+    ["2026-12", "2026-12-01", 345],
+  ] as const) {
+    const result = await member.agent
+      .get(api + "/reports/monthly-expenses")
+      .query({ month })
+      .expect(200);
+    expect(result.body.data.totals.expenses).toBe(amount);
+    expect(result.body.data.daily).toEqual([
+      expect.objectContaining({ date, expenses: amount }),
+    ]);
+  }
+});
 
 it("persists a workspace ledger, excludes transfers, and filters transaction pages in PostgreSQL", async () => {
   const member = await suite.register();

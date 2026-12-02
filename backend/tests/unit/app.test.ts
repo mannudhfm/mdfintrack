@@ -48,6 +48,29 @@ describe("backend foundation", () => {
     );
   });
 
+  it("uses HTTPS in production and trusts a loopback proxy only when enabled", () => {
+    const environment = {
+      NODE_ENV: "production",
+      DATABASE_URL: "postgresql://localhost/synthetic",
+    };
+    expect(() => readConfig(environment)).toThrow("AUTH_ORIGIN");
+    const origin = { ...environment, AUTH_ORIGIN: "https://fintrack.example" };
+    expect(readConfig(origin).TRUST_LOOPBACK_PROXY).toBe(false);
+    const config = readConfig({ ...origin, TRUST_LOOPBACK_PROXY: "true" });
+    const app = createApp({
+      logger,
+      checkDatabase: async () => {},
+      trustLoopbackProxy: config.TRUST_LOOPBACK_PROXY,
+    });
+    const trusted = app.get("trust proxy fn") as (
+      address: string,
+      hop: number,
+    ) => boolean;
+    expect(trusted("::ffff:127.0.0.1", 0)).toBe(true);
+    expect(trusted("127.0.0.1", 1)).toBe(false);
+    expect(trusted("192.0.2.1", 0)).toBe(false);
+  });
+
   it("loads the native Argon2id binary and verifies a hash", async () => {
     const phrase = "synthetic Windows native binary verification";
     const hash = await argon2.hash(phrase, {

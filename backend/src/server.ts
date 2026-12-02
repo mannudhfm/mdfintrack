@@ -25,6 +25,7 @@ async function main() {
   );
   const app = createApp({
     logger,
+    trustLoopbackProxy: config.TRUST_LOOPBACK_PROXY,
     auth: {
       db: database.prisma,
       origin: config.AUTH_ORIGIN,

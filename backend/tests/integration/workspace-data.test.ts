@@ -87,6 +87,12 @@ it("migrates a complete browser dataset once, preserving November totals and sta
     .expect(200);
   expect(page.body.data.items).toHaveLength(5);
   expect(page.body.data.summary.expenses).toBe(5050000);
+  const dashboard = await user.agent
+    .get(prefix + "/dashboard?month=2026-11")
+    .expect(200);
+  expect(dashboard.body.data.budget.rows.length).toBeGreaterThan(0);
+  for (const row of dashboard.body.data.budget.rows)
+    expect(row).not.toHaveProperty("transactions");
   const different = await other.agent.get(prefix + "/transactions").expect(200);
   expect(different.body.data.pagination.total).toBe(0);
   expect(

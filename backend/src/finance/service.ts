@@ -19,6 +19,7 @@ import {
   datasetSchema,
   datasetIssue,
   defaultFinancialPreferences,
+  financialPreferencesSchema,
   type Dataset,
 } from "./domain.js";
 import { coreRows, workspaceRevision, type Row, type Tx } from "./rows.js";
@@ -26,7 +27,7 @@ import { advancedRows, persistDataset } from "./advanced-rows.js";
 
 const revisionHeader = z
   .string()
-  .regex(/^"?(0|[1-9]\d{0,15})"?$/)
+  .regex(/^("?)(?:0|[1-9]\d{0,15})\1$/)
   .transform((value) => Number(value.replaceAll('"', "")))
   .refine(Number.isSafeInteger);
 const keyHeader = z.string().regex(/^[A-Za-z0-9_-]{8,128}$/);
@@ -60,6 +61,25 @@ export type Change =
     }
   | string;
 
+export function workspacePreferences(preferences?: Row) {
+  return {
+    financial: preferences
+      ? financialPreferencesSchema.parse({
+          ...preferences,
+          reminders: {
+            budgets: preferences.budgets,
+            recurring: preferences.recurring,
+            overdue: preferences.overdue,
+            emi: preferences.emi,
+            goals: preferences.goals,
+          },
+        })
+      : defaultFinancialPreferences,
+    month:
+      typeof preferences?.month === "string" ? preferences.month : undefined,
+  };
+}
+
 export async function snapshot(
   tx: Tx,
   workspace: string,
@@ -76,31 +96,20 @@ export async function snapshot(
     workspace,
     transactions!,
   );
+  const { financial, month } = workspacePreferences(preferences);
   const data = datasetSchema.parse({
     accounts,
     categories,
     ...advanced,
     planning: {
       ...planning,
-      preferences: preferences
-        ? {
-            ...preferences,
-            reminders: {
-              budgets: preferences.budgets,
-              recurring: preferences.recurring,
-              overdue: preferences.overdue,
-              emi: preferences.emi,
-              goals: preferences.goals,
-            },
-          }
-        : defaultFinancialPreferences,
+      preferences: financial,
     },
   });
   return {
     data,
     receipts,
-    month:
-      typeof preferences?.month === "string" ? preferences.month : undefined,
+    month,
   };
 }
 
@@ -121,6 +130,7 @@ export function readView<T>(
   const actor = principal(res);
   return db.$transaction(
     async (tx) => {
+      await tx.$executeRaw`SET LOCAL statement_timeout = '12s'`;
       const revision = await latestRevision(tx, actor.workspaceId);
       const value = await operation(tx, actor.workspaceId);
       verifyOutput(value);

@@ -51,18 +51,35 @@ npm.cmd run db:deploy
 npm.cmd run db:status
 Remove-Item Env:MDFINTRACK_DB_TARGET
 npm.cmd run db:init -- test --grant
-npm.cmd run test:integration
+npm.cmd run test:integration -- --no-file-parallelism
 ```
 
-The integration tests use `TEST_DATABASE_URL` and reject a development endpoint or migration role. Fixtures roll back in PostgreSQL or clean up only workspace IDs created by the same run. Unit tests use `npm.cmd test` in `backend`.
+The integration tests use `TEST_DATABASE_URL` and reject a development endpoint or migration role. Fixtures roll back in PostgreSQL or clean up only workspace IDs created by the same run. Run the integration and browser suites separately to avoid fixture timeouts on a busy machine. Unit tests use `npm.cmd test` in `backend`.
 
 From the project root build the frontend with `npm.cmd run build --prefix frontend` and run `npm.cmd run test:browser --prefix backend`. The runner starts a temporary same-origin preview on port 15173 and connects the API to the guarded test database. It uses installed Chromium, Chrome or Edge. Set `MDFINTRACK_CHROME_BINARY` if the browser is installed somewhere other than the standard Windows directories.
+
+Run the browser engines sequentially because they share the preview port. Install Firefox and WebKit from the pinned Playwright release if needed.
+
+```powershell
+& 'backend/node_modules/.bin/playwright-core.cmd' install firefox webkit
+$env:MDFINTRACK_BROWSER = 'chromium'
+$env:MDFINTRACK_AXE = '1'
+npm.cmd run test:browser --prefix backend
+Remove-Item Env:MDFINTRACK_AXE
+$env:MDFINTRACK_BROWSER = 'firefox'
+npm.cmd run test:browser --prefix backend
+$env:MDFINTRACK_BROWSER = 'webkit'
+npm.cmd run test:browser --prefix backend
+Remove-Item Env:MDFINTRACK_BROWSER
+```
+
+Run `npm.cmd run benchmark:workspace --prefix backend` against the isolated test database for synthetic performance measurements. The recovery guide lists the archive and real service restart checks. [Recovery drill](RECOVERY.md)
 
 ## Dependency verification
 
 The Phase 5F–5G audit reconfirmed zero vulnerabilities in both production dependency sets and the full backend dependency set. Prisma CLI, Client, and the PostgreSQL adapter are locked at 7.10.1. The backend overrides pin Effect 3.22.5 for the Prisma configuration dependency and cross-spawn 7.1.0 for the Windows subprocess advisory. [Effect advisory](https://github.com/advisories/GHSA-7589-6fvf-x4pw) · [cross-spawn advisory](https://github.com/advisories/GHSA-ghv9-86vm-4v8m)
 
-Phase 5E pins the frontend ESLint dependency cross-spawn to 7.1.0. The full frontend audit now reports three package entries, one moderate and two critical, across Vitest, its mocker, and Tinypool. Mocker findings affect the test tooling's file access and manual mock registration. Tinypool findings affect worker configuration and execution in the test runner. Run the configured local test suite with trusted test code and fixtures. The audit resolver proposes a breaking Vitest upgrade, which remains pending. The frontend production audit is clean. [Vitest mocker file access](https://github.com/advisories/GHSA-82fw-gwwq-j7x9) · [Vitest mock registration](https://github.com/advisories/GHSA-qxg6-89mg-rqv8) · [Tinypool worker options](https://github.com/advisories/GHSA-5gmw-xhrv-c9v3) · [Tinypool run options](https://github.com/advisories/GHSA-85c8-ppgw-ccpr)
+Phase 5H pins the frontend test runner to Vitest 4.1.12. It retains Vite 7.3.8 and the existing jsdom tests. The upgrade removed Tinypool and the three previous audit findings. Both packages passed full and runtime-only audits. Run `npm.cmd audit --prefix frontend` and `npm.cmd audit --prefix backend` for full audit trees. Repeat with `--omit=dev` for installed runtime dependencies. [Security review](SECURITY_REVIEW.md)
 
 ## Inspect the database and stop services
 

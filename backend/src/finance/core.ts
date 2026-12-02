@@ -256,7 +256,13 @@ async function pageLedger(
       Prisma.sql`(strpos(lower(t.merchant),lower(${query.search}))>0 OR strpos(lower(t.description),lower(${query.search}))>0 OR strpos(lower(t.notes),lower(${query.search}))>0)`,
     );
   const filter = Prisma.sql`FROM ledger_transaction t
-    LEFT JOIN ledger_transaction o ON o.workspace_id=t.workspace_id AND o.id=t.original_transaction_id
+    LEFT JOIN LATERAL (
+      SELECT original.category_id, original.subcategory_id, original.event_id, original.vendor_id
+      FROM ledger_transaction original
+      WHERE t.kind='refund' AND original.workspace_id=t.workspace_id
+        AND original.id=t.original_transaction_id
+      LIMIT 1
+    ) o ON true
     LEFT JOIN account a ON a.workspace_id=t.workspace_id AND a.id=t.account_id
     LEFT JOIN category c ON c.workspace_id=t.workspace_id AND c.id=COALESCE(o.category_id,t.category_id)
     WHERE ${Prisma.join(filters, " AND ")}`;
@@ -752,10 +758,26 @@ export function coreApi(db: PrismaClient, guards: Guards, docs: ApiDocs) {
         entries = withinRange(data.transactions, range),
         today = todayInIndia();
       const upcomingRange = monthRange(offsetPeriod(month, 1));
+      const budget = budgetOverview(data, month);
       return {
         month,
         summary: summarizeLedger(entries, index),
-        budget: budgetOverview(data, month),
+        budget: {
+          budget: budget.budget,
+          actual: budget.actual,
+          remaining: budget.remaining,
+          allocated: budget.allocated,
+          status: budget.status,
+          rows: budget.rows.map(
+            ({ allocation, label, actual, childTotal, status }) => ({
+              allocation,
+              label,
+              actual,
+              childTotal,
+              status,
+            }),
+          ),
+        },
         accounts: data.accounts
           .filter((account) => !account.archived && account.type !== "loan")
           .map((account) => ({

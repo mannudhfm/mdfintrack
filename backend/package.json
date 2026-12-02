@@ -17,11 +17,14 @@
     "test": "vitest run tests/unit",
     "test:integration": "node --env-file-if-exists=.env node_modules/vitest/vitest.mjs run tests/integration",
     "test:browser": "node --env-file-if-exists=.env --import tsx tests/browser/acceptance.ts",
+    "test:restart": "node --env-file-if-exists=.env --import tsx tests/reliability/restart.ts",
+    "benchmark:workspace": "node --env-file-if-exists=.env --import tsx tests/performance/workspace.ts",
     "db:init": "node --env-file-if-exists=.env scripts/init-database.mjs",
     "db:generate": "prisma generate",
     "db:validate": "prisma validate",
     "db:deploy": "prisma migrate deploy",
     "db:status": "prisma migrate status",
+    "db:recovery-drill": "node scripts/recovery-drill.mjs",
     "db:studio": "prisma studio"
   },
   "overrides": {
@@ -49,6 +52,7 @@
     "@types/pg": "^8.0.0",
     "@types/supertest": "^6.0.0",
     "@types/swagger-ui-express": "^4.1.0",
+    "axe-core": "4.14.1",
     "eslint": "9.39.5",
     "playwright-core": "1.65.1",
     "prettier": "3.10.1",

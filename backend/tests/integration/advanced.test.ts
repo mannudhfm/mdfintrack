@@ -119,6 +119,7 @@ it("preserves event, vendor, contribution, refund and regular budget accounting 
     surplus: 3450000,
   });
   expect(november.body.data.budget.remaining).toBe(650000);
+  expect(november.body.data.budget).not.toHaveProperty("transactions");
   await write(
     member,
     "post",
