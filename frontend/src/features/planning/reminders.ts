@@ -1,12 +1,12 @@
 import { addDays, parseISO } from "date-fns";
-import { dateOnly } from "@/features/financial/calculations";
-import type { Dataset } from "@/features/financial/model";
+import { dateOnly } from "../financial/calculations.js";
+import type { Dataset } from "../financial/model.js";
 import {
   budgetOverview,
   listOccurrences,
   loanObligations,
   reservedSavings,
-} from "@/features/financial/planning-calculations";
+} from "../financial/planning-calculations.js";
 
 export function getReminders(data: Dataset, today: string, month: string) {
   const preference = data.planning.preferences.reminders;

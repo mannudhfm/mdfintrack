@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { createDemoDataset } from "../../../frontend/src/features/financial/seed.js";
+import { MAX_BACKUP_BYTES } from "../../../frontend/src/features/planning/backup.js";
 import { createApiFixture, demoPassword, origin } from "../support/api.js";
 import { asset, expense, write, type Member } from "../support/finance.js";
 
@@ -143,6 +144,11 @@ it("requires a fresh fingerprint, workspace revision and recent authentication b
     ...exported,
     data: { ...exported.data, workspace_id: randomUUID() },
   }).expect(422);
+  const overLimit = await preview(user, "restore", {
+    ...exported,
+    data: { ...exported.data, padding: "x".repeat(MAX_BACKUP_BYTES) },
+  }).expect(413);
+  expect(overLimit.body.error.code).toBe("BACKUP_TOO_LARGE");
   await suite.db.prisma.session.updateMany({
     where: { user_id: user.user.id },
     data: {

@@ -2,6 +2,12 @@
 
 Workspace JSON is a portable export for one workspace. A PostgreSQL archive includes the database schema, all workspace records, sessions, and migrations. Restrict access to these archives and store them encrypted outside the repository. Use PostgreSQL 17 client utilities against this project’s major version. [PostgreSQL pg_dump](https://www.postgresql.org/docs/17/app-pgdump.html) · [PostgreSQL pg_restore](https://www.postgresql.org/docs/17/app-pgrestore.html)
 
+## Workspace JSON size
+
+The app accepts a JSON backup up to 10 MiB (10,485,760 bytes). The server limits the surrounding request envelope as well. Settings warns when an exported file exceeds the restore limit. The largest verified application round trip was 3,679,558 bytes with 10,000 postings. The benchmark compared the exported records with the results of both migration and restore. File size varies with metadata and ledger contents. The measured 50,000- and 100,000-posting exports exceed 10 MiB. Use the PostgreSQL archive procedure for larger recovery needs. Archives restore into a separately provisioned database and cover all workspaces. [Benchmark](PERFORMANCE.md)
+
+Workspace restores retain explicit confirmation, recent authentication, full dataset validation, scoped revision and fingerprint checks, idempotency, and atomic replacement. Chunking would require a separately approved staging, validation, retention, and commit design.
+
 ## Create and restore an archive
 
 From an authorized environment, set the source and recovery host, role, and database in the PowerShell variables below. Supply credentials through the approved secret mechanism. Create a separate empty recovery database first and verify the selected host, role, and database name.

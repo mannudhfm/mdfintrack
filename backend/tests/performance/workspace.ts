@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { performance } from "node:perf_hooks";
+import { reportLedgerSql } from "../../src/finance/ledger-reads.js";
+import { monthRange } from "../../src/finance/domain.js";
+import { parseBackup } from "../../../frontend/src/features/planning/backup.js";
 import { createApiFixture, origin } from "../support/api.js";
 import { api, asset, expense, write, type Member } from "../support/finance.js";
 
@@ -13,6 +16,17 @@ type Reply = {
   text: string;
   body: { revision: number; data: { fingerprint: string } };
 };
+function records(value: unknown) {
+  const { data, month, receiptSources } = parseBackup(value);
+  return {
+    month,
+    receiptSources,
+    data: {
+      ...data,
+      transactions: data.transactions.sort((a, b) => a.id.localeCompare(b.id)),
+    },
+  };
+}
 async function measure(
   size: number,
   operation: string,
@@ -34,6 +48,7 @@ async function measure(
       operation,
       status: reply.status,
       medianMs: durations[Math.floor(durations.length / 2)],
+      p95Ms: durations[Math.ceil(durations.length * 0.95) - 1],
       bytes: Buffer.byteLength(reply.text),
       samples,
     }),
@@ -57,10 +72,12 @@ const reads = {
   page: "/transactions?page=1&pageSize=25",
   search: "/transactions?search=market-4&month=2026-11&pageSize=25",
   accountHistory: "/accounts/benchmark-cash/transactions?pageSize=25",
+  accounts: "/accounts",
   monthly: "/reports/monthly-expenses?month=2026-11",
   reports: "/reports?type=Income%20and%20expenses&month=2026-11",
   projection: "/workspace/view",
   references: "/workspace/view?ledger=omit",
+  reminders: "/reminders",
   settings: "/settings",
   backup: "/workspace/data/backup",
 };
@@ -83,6 +100,13 @@ for (const size of sizes) {
         DATE '2026-11-30'-(g % 365),'benchmark-cash','category-food-groceries','essential',
         'Market-'||(g % 50),'UPI' FROM generate_series(1,$2::integer) g`,
       [workspaceId, size],
+    );
+    const storage = await fixture.db.pool.query(
+      `SELECT pg_database_size(current_database())::text AS database_bytes,
+              pg_total_relation_size('ledger_transaction')::text AS ledger_relation_bytes`,
+    );
+    console.log(
+      JSON.stringify({ size, operation: "storage", ...storage.rows[0] }),
     );
     let backup: Reply | undefined;
     for (const [name, path] of Object.entries(reads)) {
@@ -136,6 +160,22 @@ for (const size of sizes) {
           restored.body.revision,
         ).expect(200),
       );
+      const projected = async (user: Member) => {
+        const result = await user.agent.get(api + reads.backup).expect(200);
+        return records(result.body.data);
+      };
+      const original = records(backup.body.data);
+      assert.equal(original.data.transactions.length, size);
+      assert.deepEqual(await projected(destination), original);
+      assert.deepEqual(await projected(member), original);
+      console.log(
+        JSON.stringify({
+          size,
+          operation: "roundTrip",
+          matched: true,
+          backupBytes: Buffer.byteLength(JSON.stringify(backup.body.data)),
+        }),
+      );
     } else {
       console.log(
         JSON.stringify({
@@ -157,6 +197,34 @@ for (const size of sizes) {
         size,
         operation: "dateIndexPlan",
         plan: plan.rows[0]["QUERY PLAN"],
+      }),
+    );
+    const scoped = await fixture.db.pool.query(
+      `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+       SELECT id, posting_date, amount_in_paise FROM ledger_transaction
+       WHERE workspace_id=$1 AND posting_date BETWEEN DATE '2026-06-01' AND DATE '2026-11-30'`,
+      [workspaceId],
+    );
+    console.log(
+      JSON.stringify({
+        size,
+        operation: "reportRangePlan",
+        plan: scoped.rows[0]["QUERY PLAN"],
+      }),
+    );
+    const monthly = await fixture.db.prisma.$queryRaw<
+      { "QUERY PLAN": unknown }[]
+    >`
+      EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${reportLedgerSql(workspaceId, [
+        monthRange("2026-11"),
+        monthRange("2026-10"),
+        { from: "2026-06-01", to: "2026-11-30" },
+      ])}`;
+    console.log(
+      JSON.stringify({
+        size,
+        operation: "monthlyLedgerPlan",
+        plan: monthly[0]?.["QUERY PLAN"],
       }),
     );
   } finally {

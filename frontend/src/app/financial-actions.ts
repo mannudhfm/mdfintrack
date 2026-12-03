@@ -265,12 +265,21 @@ export function useFinancialCommand(pinRevision = false) {
     view = useWorkspaceData();
   const remote = useRemoteWrite();
   const opened = useRef(view?.revision);
-  function run(command: FinancialCommand, edit?: boolean): SaveResult {
+  function run(
+    command: FinancialCommand,
+    edit?: boolean,
+    options?: { revision?: number; received?: (receipt: Receipt) => void },
+  ): SaveResult {
     if (store.mode === "private") {
       if (!view) return "Open the authorized workspace to save.";
       const next = coreRequest(view.dataset, command, edit);
       return next
-        ? remote.save(next, pinRevision ? opened.current : undefined)
+        ? remote.save(
+            next,
+            options?.revision ?? (pinRevision ? opened.current : undefined),
+            undefined,
+            options?.received,
+          )
         : "The financial record is no longer available.";
     }
     return dispatch((send, getState) => {

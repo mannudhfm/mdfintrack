@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { nanoid } from "@reduxjs/toolkit";
 import { FileUp, ShieldCheck } from "lucide-react";
 import { Link, useBlocker, useBeforeUnload } from "react-router-dom";
-import { useAppSelector } from "@/app/store";
+import { useAppSelector, useAppStore } from "@/app/store";
 import { financeApi, type ReviewResponse } from "@/app/finance-api";
 import { apiError } from "@/app/api";
 import { useWorkspaceData } from "@/app/workspace-context";
@@ -24,6 +24,7 @@ import {
   accountCompatible,
   duplicateStatus,
   makeReview,
+  rowIssue,
   specIssue,
   toLedgerTransaction,
   type ImportRequest,
@@ -32,6 +33,14 @@ import {
 } from "./import-review";
 import { MerchantRules } from "./merchant-rules";
 import { ReviewTable } from "./review-table";
+import { ExtractionIssues, MappingForm } from "./file-mapping";
+import {
+  STATEMENT_MAX_BYTES,
+  type ExtractionSummary,
+  type StatementFormat,
+  type StatementMapping,
+  type UploadPreview,
+} from "./upload-contract";
 import {
   demoExtractor,
   fixtures,
@@ -62,8 +71,13 @@ export function ImportWizard({
 }) {
   const data = useAppSelector((state) => state.financial.data);
   const month = useAppSelector((state) => state.workspace.month);
-  const authenticated = Boolean(useWorkspaceData());
+  const workspace = useWorkspaceData();
+  const store = useAppStore();
+  const authenticated = Boolean(workspace);
   const [review] = financeApi.useReviewMutation();
+  const [upload] = financeApi.useUploadStatementMutation();
+  const [reviewFile] = financeApi.useReviewStatementMutation();
+  const [discardFile] = financeApi.useDiscardStatementMutation();
   const [spec, setSpec] = useState<StatementSpec>(() => {
     const base = {
       institution: "SBI",
@@ -81,6 +95,15 @@ export function ImportWizard({
     };
   });
   const [step, setStep] = useState(0);
+  const [real, setReal] = useState(false);
+  const [file, setSelectedFile] = useState<{
+    body: File;
+    format: StatementFormat;
+  }>();
+  const [uploaded, setUploaded] = useState<UploadPreview>();
+  const [mapping, setMapping] = useState<StatementMapping>();
+  const [fileSummary, setFileSummary] = useState<ExtractionSummary>();
+  const [acknowledgeIssues, setAcknowledgeIssues] = useState(false);
   const [metadata, setMetadata] = useState("");
   const [dragged, setDragged] = useState(false);
   const [fileIssue, setFileIssue] = useState("");
@@ -97,7 +120,12 @@ export function ImportWizard({
   const filePicker = useRef<HTMLInputElement>(null);
   const currentStep = useRef<HTMLLIElement>(null);
   const previousStep = useRef(0);
-  const draftActive = (step > 0 && step < 5) || Boolean(context && step === 0);
+  const draftActive =
+    (step > 0 && step < 5) || Boolean((context || uploaded) && step === 0);
+  const previewStale =
+    context?.previewRevision !== undefined &&
+    workspace !== undefined &&
+    context.previewRevision !== workspace.revision;
   const blocker = useBlocker(
     ({ currentLocation, nextLocation }) =>
       draftActive && currentLocation.pathname !== nextLocation.pathname,
@@ -118,7 +146,23 @@ export function ImportWizard({
 
   function setFile(file?: File) {
     if (!file) return;
-    const error = validateFileMetadata({ name: file.name, size: file.size });
+    const format = file.name.split(".").at(-1)?.toLowerCase();
+    const error = real
+      ? format === "pdf"
+        ? "Real PDF extraction is planned for a later phase. Choose a CSV or XLSX statement."
+        : format !== "csv" && format !== "xlsx"
+          ? "Choose a CSV or XLSX statement."
+          : file.size === 0
+            ? "The selected file is empty."
+            : file.size > STATEMENT_MAX_BYTES
+              ? "The selected file exceeds 4 MiB."
+              : ""
+      : validateFileMetadata({ name: file.name, size: file.size });
+    setSelectedFile(
+      real && !error && (format === "csv" || format === "xlsx")
+        ? { body: file, format }
+        : undefined,
+    );
     setFileIssue(error);
     setMetadata(
       error
@@ -135,6 +179,12 @@ export function ImportWizard({
   }
   function reset() {
     extraction.current?.abort();
+    if (uploaded && authenticated) void discardFile(uploaded.uploadId);
+    setSelectedFile(undefined);
+    setUploaded(undefined);
+    setMapping(undefined);
+    setFileSummary(undefined);
+    setAcknowledgeIssues(false);
     setStep(0);
     setRows([]);
     setContext(undefined);
@@ -153,6 +203,10 @@ export function ImportWizard({
       setIssue(error);
       return;
     }
+    if (real && authenticated && !file) {
+      setFileIssue("Choose a CSV or XLSX statement first.");
+      return;
+    }
     extraction.current?.abort();
     const controller = new AbortController();
     extraction.current = controller;
@@ -160,6 +214,25 @@ export function ImportWizard({
     setResult(undefined);
     setProcessing(true);
     setStep(1);
+    if (real && authenticated && file) {
+      const uploading = upload({ ...file, file: file.body, spec });
+      const abort = () => uploading.abort();
+      controller.signal.addEventListener("abort", abort, { once: true });
+      try {
+        const response = await uploading.unwrap();
+        if (controller.signal.aborted) return;
+        setUploaded(response);
+        setMapping(response.sheets[0]?.mapping);
+        setSelectedFile(undefined);
+      } catch (error) {
+        if (!controller.signal.aborted)
+          setResult({ state: "failed", message: apiError(error).message });
+      } finally {
+        controller.signal.removeEventListener("abort", abort);
+        if (!controller.signal.aborted) setProcessing(false);
+      }
+      return;
+    }
     let extracted: Extraction;
     let server: ReviewResponse | undefined;
     try {
@@ -207,6 +280,74 @@ export function ImportWizard({
       setCommitId(undefined);
     }
   }
+  async function validateMapping() {
+    if (!uploaded || !mapping || processing) return;
+    const edits = new Map(
+      context?.previewId ? rows.map((row) => [row.rowId, row]) : [],
+    );
+    setIssue("");
+    setProcessing(true);
+    setResult(undefined);
+    setContext(undefined);
+    setRows([]);
+    setFileSummary(undefined);
+    setAcknowledgeIssues(false);
+    const controller = new AbortController();
+    extraction.current = controller;
+    const reviewing = reviewFile({ id: uploaded.uploadId, mapping });
+    const abort = () => reviewing.abort();
+    controller.signal.addEventListener("abort", abort, { once: true });
+    try {
+      const { data, revision } = await reviewing.unwrap();
+      if (controller.signal.aborted) return;
+      const latest =
+        workspace && revision !== workspace.revision
+          ? (
+              await store
+                .dispatch(
+                  financeApi.endpoints.projection.initiate(workspace.ledger, {
+                    subscribe: false,
+                    forceRefetch: true,
+                  }),
+                )
+                .unwrap()
+            ).data.dataset
+          : workspace?.dataset;
+      if (controller.signal.aborted) return;
+      setFileSummary(data.summary);
+      if (data.state === "completed") {
+        setResult({
+          state: "completed",
+          key: data.context.key,
+          name: data.context.name,
+          rows: data.rows,
+        });
+        setContext({ ...data.context, previewRevision: revision });
+        setRows(
+          data.rows.map((row) => {
+            const previous = edits.get(row.rowId);
+            if (!previous) return row;
+            const candidate = { ...row, ...previous, duplicate: row.duplicate };
+            return {
+              ...candidate,
+              selected:
+                previous.selected &&
+                row.duplicate.status !== "Confirmed" &&
+                (row.duplicate.status !== "Possible" ||
+                  candidate.keepSeparate) &&
+                Boolean(latest && !rowIssue(candidate, latest)),
+            };
+          }),
+        );
+        setCommitId(nanoid());
+      } else setResult(data);
+    } catch (error) {
+      if (!controller.signal.aborted) setIssue(apiError(error).message);
+    } finally {
+      controller.signal.removeEventListener("abort", abort);
+      if (!controller.signal.aborted) setProcessing(false);
+    }
+  }
   const availableAccounts = data.accounts.filter((account) =>
     accountCompatible({ ...spec, accountId: account.id }, data),
   );
@@ -233,11 +374,11 @@ export function ImportWizard({
       ).length
     : 0;
   async function confirm() {
-    if (busy.current || !context || !commitId) return;
+    if (busy.current || !context || !commitId || previewStale) return;
     busy.current = true;
     const saving = commit(
       {
-        context,
+        context: { ...context, acknowledgeIssues },
         rows,
         batchId: commitId,
         importedAt: new Date().toISOString(),
@@ -253,6 +394,10 @@ export function ImportWizard({
       return;
     }
     setIssue("");
+    if (uploaded) {
+      void discardFile(uploaded.uploadId);
+      setUploaded(undefined);
+    }
     setStep(5);
   }
   function move(next: number) {
@@ -264,11 +409,19 @@ export function ImportWizard({
     <div className="finance-page">
       <PageHeader
         title="Statement Import"
-        description="Review fictional statement movements before adding them to your ledger."
+        description={
+          authenticated
+            ? "Map and review statement movements before posting to your ledger."
+            : "Review fictional statement movements before adding them to your ledger."
+        }
       >
         <span className="finance-tag demo-mode">
           <ShieldCheck size={15} />{" "}
-          {authenticated ? "Synthetic fixtures" : "Demo Mode"}
+          {authenticated
+            ? real
+              ? "CSV / XLSX"
+              : "Synthetic fixtures"
+            : "Demo Mode"}
         </span>
         <Button onClick={() => setRules(true)}>Manage rules</Button>
       </PageHeader>
@@ -288,12 +441,41 @@ export function ImportWizard({
       </ol>
       {step === 0 && (
         <section className="panel event-section">
+          {authenticated && (
+            <div
+              className="finance-actions"
+              role="group"
+              aria-label="Statement source"
+            >
+              <Button
+                aria-pressed={real}
+                onClick={() => {
+                  reset();
+                  setReal(true);
+                }}
+              >
+                Upload CSV or XLSX
+              </Button>
+              <Button
+                aria-pressed={!real}
+                onClick={() => {
+                  reset();
+                  setReal(false);
+                }}
+              >
+                Use a synthetic fixture
+              </Button>
+            </div>
+          )}
           <div className="panel-header">
             <div>
-              <h2>Choose a demo statement</h2>
+              <h2>
+                {real ? "Choose a statement file" : "Choose a demo statement"}
+              </h2>
               <p>
-                Simulated extraction uses the selected fixture. PDF, CSV, and
-                XLSX selection checks format and size only. Use fictional data.
+                {real
+                  ? "Upload an INR CSV or XLSX statement, up to 4 MiB. Review and confirm selected rows before posting."
+                  : "Simulated extraction uses the selected fixture. PDF, CSV, and XLSX selection checks format and size only. Use fictional data."}
               </p>
             </div>
           </div>
@@ -358,24 +540,26 @@ export function ImportWizard({
                 onChange={(e) => update({ ...spec, period: e.target.value })}
               />
             </label>
-            <label>
-              Demo fixture
-              <select
-                value={spec.fixture}
-                onChange={(e) =>
-                  update({
-                    ...spec,
-                    fixture: e.target.value as StatementSpec["fixture"],
-                  })
-                }
-              >
-                {Object.entries(fixtures).map(([key, label]) => (
-                  <option key={key} value={key}>
-                    {label}
-                  </option>
-                ))}
-              </select>
-            </label>
+            {!real && (
+              <label>
+                Demo fixture
+                <select
+                  value={spec.fixture}
+                  onChange={(e) =>
+                    update({
+                      ...spec,
+                      fixture: e.target.value as StatementSpec["fixture"],
+                    })
+                  }
+                >
+                  {Object.entries(fixtures).map(([key, label]) => (
+                    <option key={key} value={key}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
           </div>
           <div
             className="statement-drop"
@@ -392,15 +576,19 @@ export function ImportWizard({
             }}
           >
             <FileUp size={27} aria-hidden="true" />
-            <strong>Drop a demo file here</strong>
+            <strong>
+              {real ? "Drop a statement file here" : "Drop a demo file here"}
+            </strong>
             <small>
-              PDF, CSV, or XLSX up to 10 MB. The file contents stay untouched.
+              {real
+                ? "CSV or XLSX up to 4 MiB. The upload is parsed in memory."
+                : "PDF, CSV, or XLSX up to 10 MB. The file contents stay untouched."}
             </small>
             <input
               ref={filePicker}
-              aria-label="Select demo file"
+              aria-label={real ? "Select statement file" : "Select demo file"}
               type="file"
-              accept=".pdf,.csv,.xlsx"
+              accept={real ? ".csv,.xlsx" : ".pdf,.csv,.xlsx"}
               hidden
               onChange={(e) => {
                 setFile(e.target.files?.[0]);
@@ -412,7 +600,7 @@ export function ImportWizard({
             </Button>
             {metadata && (
               <p className="positive" role="status">
-                {metadata} · metadata accepted
+                {metadata} · {real ? "ready to extract" : "metadata accepted"}
               </p>
             )}
           </div>
@@ -430,9 +618,9 @@ export function ImportWizard({
                 void start();
               }}
             >
-              Use demo statement
+              {real ? "Extract statement" : "Use demo statement"}
             </Button>
-            {metadata && (
+            {!real && metadata && (
               <Button disabled={Boolean(context)} onClick={() => void start()}>
                 Simulate selected file
               </Button>
@@ -447,7 +635,13 @@ export function ImportWizard({
         <section className="panel event-section" aria-live="polite">
           <div className="panel-header">
             <div>
-              <h2>Simulated extraction</h2>
+              <h2>
+                {real
+                  ? uploaded
+                    ? "Map statement columns"
+                    : "Extract statement"
+                  : "Simulated extraction"}
+              </h2>
               <p>
                 {spec.institution} · {spec.period}
               </p>
@@ -455,8 +649,12 @@ export function ImportWizard({
           </div>
           {processing ? (
             <>
-              <progress aria-label="Fixture extraction in progress" />
-              <p role="status">Generating fictional statement rows…</p>
+              <progress aria-label="Statement extraction in progress" />
+              <p role="status">
+                {real
+                  ? "Reading or validating statement rows…"
+                  : "Generating fictional statement rows…"}
+              </p>
             </>
           ) : (
             <p role={result?.state === "failed" ? "alert" : "status"}>
@@ -467,22 +665,38 @@ export function ImportWizard({
                 : result?.message}
             </p>
           )}
+          {real && uploaded && mapping && (
+            <MappingForm
+              upload={uploaded}
+              mapping={mapping}
+              change={(next) => {
+                setMapping(next);
+                setResult(undefined);
+                setContext(undefined);
+                setFileSummary(undefined);
+              }}
+              submit={() => void validateMapping()}
+              pending={processing}
+            />
+          )}
+          {fileSummary && <ExtractionIssues summary={fileSummary} />}
           <div className="finance-actions">
             <Button
               onClick={() => {
                 extraction.current?.abort();
                 setProcessing(false);
-                move(0);
+                if (real) reset();
+                else move(0);
               }}
             >
               Back
             </Button>
-            {result?.state === "completed" && (
+            {result?.state === "completed" && !previewStale && (
               <Button variant="primary" onClick={() => move(2)}>
                 Continue to classification
               </Button>
             )}
-            {result?.state === "failed" && (
+            {result?.state === "failed" && !uploaded && (
               <Button onClick={() => void start()}>Retry extraction</Button>
             )}
           </div>
@@ -587,9 +801,45 @@ export function ImportWizard({
               { label: "Skipped duplicate rows", value: skipped },
             ]}
           />
+          {fileSummary && <ExtractionIssues summary={fileSummary} />}
+          {fileSummary &&
+            (fileSummary.rejected.length > 0 ||
+              fileSummary.warnings.length > 0) && (
+              <label className="finance-check">
+                <input
+                  type="checkbox"
+                  checked={acknowledgeIssues}
+                  onChange={(e) => setAcknowledgeIssues(e.target.checked)}
+                />
+                I reviewed the warnings and will post only the selected valid
+                rows.
+              </label>
+            )}
+          {previewStale && (
+            <p className="warning" role="status">
+              The workspace changed. Validate the mapping again to refresh this
+              review.
+            </p>
+          )}
           <div className="finance-actions">
             <Button onClick={() => move(3)}>Back to review</Button>
-            <Button variant="primary" onClick={confirm} disabled={processing}>
+            {context.previewId && (issue || previewStale) && (
+              <Button onClick={() => move(1)}>Review statement again</Button>
+            )}
+            <Button
+              variant="primary"
+              onClick={confirm}
+              disabled={
+                processing ||
+                previewStale ||
+                Boolean(
+                  fileSummary &&
+                  (fileSummary.rejected.length ||
+                    fileSummary.warnings.length) &&
+                  !acknowledgeIssues,
+                )
+              }
+            >
               {processing ? "Saving import…" : "Confirm import"}
             </Button>
           </div>
@@ -632,7 +882,7 @@ export function ImportWizard({
       {(discard || blocker.state === "blocked") && (
         <ConfirmAction
           title="Discard unfinished import?"
-          description="Your current fixture and review changes will be discarded."
+          description="Your current statement draft and review changes will be discarded."
           label="Discard import"
           onClose={() => {
             setDiscard(false);

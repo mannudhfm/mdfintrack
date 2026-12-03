@@ -1,5 +1,5 @@
-import { useState, type FormEvent } from "react";
-import { nanoid } from "@reduxjs/toolkit";
+import { useState } from "react";
+import { AccountForm } from "./account-form";
 import { Plus } from "lucide-react";
 import { Link } from "react-router-dom";
 import { useAppSelector, useFinancialCommand } from "@/app/store";
@@ -19,225 +19,10 @@ import {
 import { Button } from "@/components/ui/button";
 import {
   affectsAccount,
-  dateOnly,
   summarizeAccount,
 } from "@/features/financial/calculations";
-import {
-  accountLabels,
-  accountSchema,
-  accountTypes,
-  iconNames,
-  palette,
-  rupeesToPaise,
-  type Account,
-  type AccountType,
-} from "@/features/financial/model";
+import { accountLabels, type Account } from "@/features/financial/model";
 import { dayLabel, inr } from "@/utils/format";
-
-function AccountForm({
-  current,
-  onClose,
-}: {
-  current?: Account;
-  onClose: () => void;
-}) {
-  const rows = useAppSelector((state) => state.financial.data.transactions);
-  const run = useFinancialCommand(true);
-  const [type, setType] = useState<AccountType>(current?.type ?? "bank");
-  const [error, setError] = useState("");
-  const hasHistory = Boolean(
-    current && rows.some((row) => affectsAccount(row, current.id)),
-  );
-  async function save(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const fields = new FormData(event.currentTarget);
-    const value = (name: string) => String(fields.get(name) ?? "").trim();
-    const billingDay = value("billingDay");
-    const dueDay = value("dueDay");
-    const data = accountSchema.safeParse({
-      id: current?.id ?? nanoid(),
-      name: value("name"),
-      type,
-      institution: value("institution"),
-      openingBalance: rupeesToPaise(value("opening"), type !== "credit"),
-      openingDate: value("date"),
-      lastFour: value("lastFour"),
-      notes: value("notes"),
-      icon: value("icon"),
-      color: value("color"),
-      archived: current?.archived ?? false,
-      ...(type === "credit"
-        ? {
-            creditLimit: rupeesToPaise(value("limit")),
-            billingDay: billingDay ? Number(billingDay) : undefined,
-            dueDay: dueDay ? Number(dueDay) : undefined,
-          }
-        : {}),
-    });
-    if (!data.success) {
-      setError(
-        "Check the account name, date, monetary amounts and optional card details.",
-      );
-      return;
-    }
-    const saving = run({ kind: "save-account", account: data.data });
-    const issue = saving instanceof Promise ? await saving : saving;
-    if (issue) setError(issue);
-    else onClose();
-  }
-  return (
-    <FinanceDialog
-      title={current ? "Edit account" : "Add account"}
-      description="Use fictional account details. Balances update as transactions are recorded."
-      onClose={onClose}
-    >
-      <form className="finance-form" onSubmit={save}>
-        <div className="finance-fields">
-          <label>
-            Account name
-            <input
-              name="name"
-              defaultValue={current?.name}
-              maxLength={80}
-              required
-            />
-          </label>
-          <label>
-            Account type
-            <select
-              value={type}
-              disabled={hasHistory}
-              onChange={(e) => setType(e.target.value as AccountType)}
-            >
-              {accountTypes
-                .filter((key) => key !== "loan")
-                .map((key) => (
-                  <option value={key} key={key}>
-                    {accountLabels[key]}
-                  </option>
-                ))}
-            </select>
-          </label>
-          <label>
-            Institution
-            <input
-              name="institution"
-              defaultValue={current?.institution}
-              maxLength={80}
-            />
-          </label>
-          <label>
-            Last four digits
-            <input
-              name="lastFour"
-              inputMode="numeric"
-              pattern="[0-9]{4}"
-              maxLength={4}
-              defaultValue={current?.lastFour}
-            />
-          </label>
-          <label>
-            {type === "credit" ? "Opening outstanding" : "Opening balance"}
-            <input
-              name="opening"
-              inputMode="decimal"
-              defaultValue={(current?.openingBalance ?? 0) / 100}
-              readOnly={hasHistory}
-              required
-            />
-          </label>
-          <label>
-            Opening balance date
-            <input
-              name="date"
-              type="date"
-              defaultValue={current?.openingDate ?? dateOnly(new Date())}
-              readOnly={hasHistory}
-              required
-            />
-          </label>
-          <label>
-            Icon
-            <select name="icon" defaultValue={current?.icon ?? "wallet"}>
-              {iconNames.map((name) => (
-                <option key={name}>{name}</option>
-              ))}
-            </select>
-          </label>
-          <label>
-            Color
-            <input
-              name="color"
-              type="color"
-              defaultValue={current?.color ?? palette[2]}
-            />
-          </label>
-          {type === "credit" && (
-            <>
-              <label>
-                Credit limit
-                <input
-                  name="limit"
-                  inputMode="decimal"
-                  defaultValue={
-                    current?.creditLimit ? current.creditLimit / 100 : ""
-                  }
-                  required
-                />
-              </label>
-              <label>
-                Billing day
-                <input
-                  name="billingDay"
-                  type="number"
-                  min={1}
-                  max={31}
-                  defaultValue={current?.billingDay}
-                />
-              </label>
-              <label>
-                Payment due day
-                <input
-                  name="dueDay"
-                  type="number"
-                  min={1}
-                  max={31}
-                  defaultValue={current?.dueDay}
-                />
-              </label>
-            </>
-          )}
-        </div>
-        {hasHistory && (
-          <p className="empty-text">
-            Account type and opening details are fixed while this account has
-            transaction history.
-          </p>
-        )}
-        <label>
-          Notes
-          <textarea
-            name="notes"
-            rows={2}
-            defaultValue={current?.notes}
-            maxLength={500}
-          />
-        </label>
-        {error && (
-          <p role="alert" className="negative">
-            {error}
-          </p>
-        )}
-        <div className="dialog-actions">
-          <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" type="submit" disabled={run.pending}>
-            Save account
-          </Button>
-        </div>
-      </form>
-    </FinanceDialog>
-  );
-}
 
 export function AccountsPage() {
   const { accounts, transactions } = useAppSelector(
@@ -256,6 +41,7 @@ export function AccountsPage() {
     { id: details ?? "", page: historyPage },
     { skip: !authenticated || !details },
   );
+  const showBalances = !authenticated || positions.currentData !== undefined;
   const balances = (
     authenticated
       ? (positions.currentData?.data ?? [])
@@ -295,18 +81,20 @@ export function AccountsPage() {
           <Button onClick={() => void positions.refetch()}>Retry</Button>
         </p>
       )}
-      <SummaryCards
-        items={[
-          { label: "Available cash and bank", value: inr(cash) },
-          {
-            label: "Credit card outstanding",
-            value: inr(outstanding),
-            tone: "negative",
-          },
-          { label: "Net tracked balance", value: inr(net) },
-          { label: "Active accounts", value: active.length },
-        ]}
-      />
+      {showBalances && (
+        <SummaryCards
+          items={[
+            { label: "Available cash and bank", value: inr(cash) },
+            {
+              label: "Credit card outstanding",
+              value: inr(outstanding),
+              tone: "negative",
+            },
+            { label: "Net tracked balance", value: inr(net) },
+            { label: "Active accounts", value: active.length },
+          ]}
+        />
+      )}
       {balances.length ? (
         <div className="finance-card-grid">
           {balances.map(({ account, balance }) => {
@@ -409,14 +197,14 @@ export function AccountsPage() {
             );
           })}
         </div>
-      ) : (
+      ) : showBalances ? (
         <div className="panel">
           <EmptyState
             title="No accounts yet"
             description="Add an account to start recording transactions."
           />
         </div>
-      )}
+      ) : null}
       {!authenticated && (
         <section className="panel finance-demo">
           <div>
@@ -554,10 +342,23 @@ export function AccountsPage() {
         </FinanceDialog>
       )}
       {form && (
-        <AccountForm
-          current={form === "new" ? undefined : form}
+        <FinanceDialog
+          title={form === "new" ? "Add account" : "Edit account"}
+          description="Balances start from the opening amount and date you enter."
           onClose={() => setForm(null)}
-        />
+        >
+          <AccountForm
+            current={form === "new" ? undefined : form}
+            hasHistory={
+              form !== "new" &&
+              Boolean(
+                balances.find(({ account }) => account.id === form.id)?.balance
+                  .count,
+              )
+            }
+            onClose={() => setForm(null)}
+          />
+        </FinanceDialog>
       )}
       {archive && (
         <ConfirmAction

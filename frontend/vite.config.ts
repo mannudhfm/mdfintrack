@@ -10,8 +10,21 @@ const proxy = {
 };
 export default defineConfig({
   plugins: [react(), tailwindcss()],
-  resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
-  server: { host: "127.0.0.1", port: 5173, strictPort: true, proxy },
+  resolve: {
+    alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) },
+    dedupe: ["react", "react-dom"],
+  },
+  optimizeDeps: {
+    include: ["react-dom/client", "react-hook-form", "@hookform/resolvers/zod"],
+  },
+  server: {
+    host: "127.0.0.1",
+    port: 5173,
+    strictPort: true,
+    proxy,
+    // Revalidate dev modules after a restart or a new dependency optimization.
+    headers: { "Cache-Control": "no-cache" },
+  },
   preview: { host: "127.0.0.1", port: 5173, strictPort: true, proxy },
   test: {
     environment: "jsdom",

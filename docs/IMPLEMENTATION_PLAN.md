@@ -62,6 +62,10 @@ See [full-stack architecture and verification](FULL_STACK.md) for routes, cache 
 
 Review authentication, CSRF, authorization, backup limits, and private-cache handling. Profile ledger projections and query plans against larger synthetic datasets. Expand accessibility checks, cover concurrency and failure recovery through the browser, and run a final regression and release-readiness pass. [Security review](SECURITY_REVIEW.md) · [Production readiness](PRODUCTION_READINESS.md)
 
-## Proposed Phase 6
+## Phase 6A–6C
 
-First address the release gates and large-ledger recovery limits documented in Phase 5H. With explicit approval, define a statement extraction contract, select the first bank formats, and test extraction against sanitized fixtures. Keep user review, duplicate detection, stable source references, and atomic ledger approval in the existing workflow. Confirm format coverage and privacy requirements before adding any external processing.
+- **6A.** Use the compact workspace projection on the dashboard, accounts, transactions, monthly expenses, and settings. Retrieve scoped report data, paginate daily details, and aggregate account positions in PostgreSQL. Verify a 10,000-posting release baseline and characterize larger synthetic workloads and the 10 MiB backup limit. [Performance](PERFORMANCE.md) · [Recovery](RECOVERY.md)
+- **6B.** Validate authorized binary uploads with bounded parser workers. Bind previews to the active session, workspace, account, and revision. Reuse the workspace lock, ledger commands, idempotency, and undo.
+- **6C.** Parse generic CSV and XLSX, detect or manually map headers, normalize integer paise, reconcile balances, and review duplicates before posting. Exercise fictional fixtures through parsing, PostgreSQL, and the signed-in wizard. [Statement import](STATEMENT_IMPORT.md)
+
+Further phases, bank-specific profiles, PDF and OCR, and a replacement for bounded JSON restore require approval.

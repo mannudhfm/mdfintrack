@@ -38,6 +38,8 @@ Expect `status` values `ok` and `ready`. Swagger is at `http://127.0.0.1:5000/do
 
 In a second terminal at the project root, run `npm.cmd run dev --prefix frontend` and open `http://127.0.0.1:5173`. Vite forwards the relative API requests and preserves the browser Origin header. For production asset checks run `npm.cmd run build --prefix frontend`, then `npm.cmd run preview --prefix frontend` on the same port after stopping the Vite development server. Stop each web process with **Ctrl+C**.
 
+If a tab left open across a Vite restart shows a React hook error or a failed page load, reload that tab. On Windows, **Ctrl+Shift+R** forces a refresh of previously cached modules. If the Vite process still needs to rebuild its dependency cache, stop it and run `npm.cmd run dev --prefix frontend -- --force`. These steps preserve browser demo records and the signed-in workspace.
+
 To stop development PostgreSQL while retaining its volume, run `docker compose stop postgres` from the project root. Use `docker compose --profile test stop postgres-test` for the isolated test service.
 
 ## Start and verify the isolated test database
@@ -58,6 +60,8 @@ The integration tests use `TEST_DATABASE_URL` and reject a development endpoint 
 
 From the project root build the frontend with `npm.cmd run build --prefix frontend` and run `npm.cmd run test:browser --prefix backend`. The runner starts a temporary same-origin preview on port 15173 and connects the API to the guarded test database. It uses installed Chromium, Chrome or Edge. Set `MDFINTRACK_CHROME_BINARY` if the browser is installed somewhere other than the standard Windows directories.
 
+Run `npm.cmd run test:browser --prefix backend -- --dev` to exercise cold Vite startup, transaction dialogs, and in-tab navigation with a fresh dependency cache. This mode runs the shared finance and layout workflows. PWA caching and installability are checked in production preview mode.
+
 Run the browser engines sequentially because they share the preview port. Install Firefox and WebKit from the pinned Playwright release if needed.
 
 ```powershell
@@ -74,6 +78,8 @@ Remove-Item Env:MDFINTRACK_BROWSER
 ```
 
 Run `npm.cmd run benchmark:workspace --prefix backend` against the isolated test database for synthetic performance measurements. The recovery guide lists the archive and real service restart checks. [Recovery drill](RECOVERY.md)
+
+The browser suite tests signed-in CSV and XLSX imports using synthetic bytes. To repeat the workflow manually, start the local app on the exact configured origin and use the fictional example. This setup supports one `AUTH_ORIGIN` per process. [Statement import walkthrough](STATEMENT_IMPORT.md)
 
 ## Dependency verification
 

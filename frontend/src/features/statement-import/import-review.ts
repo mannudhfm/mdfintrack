@@ -36,7 +36,13 @@ export type ReviewRow = ExtractedRow & {
   selected: boolean;
   keepSeparate: boolean;
 };
-export type StatementContext = StatementSpec & { key: string; name: string };
+export type StatementContext = StatementSpec & {
+  key: string;
+  name: string;
+  previewId?: string;
+  previewRevision?: number;
+  acknowledgeIssues?: boolean;
+};
 export type ImportRequest = {
   context: StatementContext;
   rows: ReviewRow[];
@@ -92,7 +98,7 @@ export function classify(
   const description = normalize(row.description),
     merchant = normalize(row.merchant);
   if (
-    /\b(refund|repayment|reversal|withdrawal|personal|own account|unrecognized)\b/.test(
+    /\b(refund|repayment|reversal|withdrawal|personal|own account|unrecognized|loan|emi)\b/.test(
       description,
     )
   )
@@ -207,6 +213,11 @@ export function duplicateStatus(
   peers: ReviewRow[] = [],
 ): Duplicate {
   const identity = sourceIdentity(row, context);
+  const reference = row.reference
+    ? normalizeReference(row.reference)
+    : undefined;
+  const description = normalize(row.description);
+  const merchant = normalize(row.merchant);
   for (const batch of data.importBatches) {
     if (batch.undoneAt) continue;
     const receipt = batch.receipts.find(
@@ -224,10 +235,11 @@ export function duplicateStatus(
   }
   for (const peer of peers) {
     if (peer === row) continue;
-    const other = sourceIdentity(peer, context);
     if (
-      other.key === identity.key ||
-      (identity.referenceKey && other.referenceKey === identity.referenceKey)
+      peer.rowId === row.rowId ||
+      (reference !== undefined &&
+        peer.reference &&
+        normalizeReference(peer.reference) === reference)
     )
       return {
         status: "Confirmed",
@@ -237,11 +249,10 @@ export function duplicateStatus(
   let possible: Duplicate | undefined;
   for (const item of data.transactions) {
     if (
-      row.reference &&
+      reference !== undefined &&
       item.source === "statement" &&
       item.accountId === context.accountId &&
-      normalizeReference(item.externalId ?? "") ===
-        normalizeReference(row.reference)
+      normalizeReference(item.externalId ?? "") === reference
     ) {
       const accountInstitution = data.accounts.find(
         ({ id }) => id === item.accountId,
@@ -281,10 +292,9 @@ export function duplicateStatus(
           item.statement.direction !== row.direction;
         if (
           opposite &&
-          row.reference &&
+          reference !== undefined &&
           item.statement?.reference &&
-          normalizeReference(row.reference) ===
-            normalizeReference(item.statement.reference)
+          reference === normalizeReference(item.statement.reference)
         )
           return {
             status: "Confirmed",
@@ -311,8 +321,8 @@ export function duplicateStatus(
       item.date === row.date &&
       direction === row.direction &&
       (normalize(item.statement?.description ?? item.description) ===
-        normalize(row.description) ||
-        normalize(item.merchant) === normalize(row.merchant))
+        description ||
+        normalize(item.merchant) === merchant)
     )
       possible ??= {
         status: "Possible",
@@ -329,7 +339,7 @@ export function duplicateStatus(
       peer.date === row.date &&
       peer.amount === row.amount &&
       ((peer.direction === row.direction &&
-        normalize(peer.description) === normalize(row.description)) ||
+        normalize(peer.description) === description) ||
         (peer.type === "transfer" &&
           row.type === "transfer" &&
           transferSides(peer).join("|") === transferSides(row).join("|"))),

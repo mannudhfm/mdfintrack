@@ -136,7 +136,7 @@ export function WorkspaceBackups() {
         file.size > MAX_BACKUP_BYTES ||
         !file.name.toLowerCase().endsWith(".json")
       )
-        throw Error("Choose a JSON backup under 10 MB.");
+        throw Error("Choose a JSON backup up to 10 MiB.");
       setSelected(candidate("restore", await file.text()));
     } catch (error) {
       setProblem(
@@ -150,11 +150,13 @@ export function WorkspaceBackups() {
     setProblem("");
     try {
       const result = await download().unwrap();
-      saveFile(
-        "md-fintrack-workspace-" + stamp() + ".json",
-        JSON.stringify(result.data),
+      const content = JSON.stringify(result.data);
+      saveFile("md-fintrack-workspace-" + stamp() + ".json", content);
+      setStatus(
+        new Blob([content]).size <= MAX_BACKUP_BYTES
+          ? "Workspace backup downloaded."
+          : "Backup downloaded. It exceeds the 10 MiB browser restore limit. Use PostgreSQL archive recovery for a workspace of this size.",
       );
-      setStatus("Workspace backup downloaded.");
     } catch (error) {
       setProblem(apiError(error).message);
     }
@@ -165,7 +167,7 @@ export function WorkspaceBackups() {
       <h2>Workspace data</h2>
       <p>
         Backups contain unencrypted financial information. Store downloaded
-        copies privately.
+        copies privately. In-app restore supports JSON backups up to 10 MiB.
       </p>
       <div className="finance-actions">
         <Button

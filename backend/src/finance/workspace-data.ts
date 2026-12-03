@@ -7,6 +7,7 @@ import { ApiError, conflict, input, invalid } from "../http/errors.js";
 import type { ApiDocs } from "../http/openapi.js";
 import {
   backupSchema,
+  MAX_BACKUP_BYTES,
   parseBackup,
   receiptSourceSchema,
 } from "../../../frontend/src/features/planning/backup.js";
@@ -47,6 +48,12 @@ function containsOwnership(value: unknown, depth = 0): boolean {
 function validated(value: unknown, fallback: string) {
   if (containsOwnership(value))
     throw invalid("The backup contains ownership fields.");
+  if (Buffer.byteLength(JSON.stringify(value)) > MAX_BACKUP_BYTES)
+    throw new ApiError(
+      413,
+      "BACKUP_TOO_LARGE",
+      "The JSON backup exceeds the 10 MiB application restore limit.",
+    );
   // Bound nesting before parsing external data so very deep input fails cleanly.
   let backup;
   try {
@@ -189,14 +196,13 @@ export function workspaceDataApi(
   );
   router.post(root + "/preview", async (req, res) => {
     const proposed = input(review, req.body);
+    const incoming = validated(proposed.backup, todayInIndia().slice(0, 7));
     const result = await readView(db, res, async (tx, workspace) => {
       const current = await snapshot(tx, workspace);
       const destination = await tx.workspace.findUniqueOrThrow({
         where: { id: workspace },
         select: { name: true },
       });
-      const fallback = todayInIndia().slice(0, 7);
-      const incoming = validated(proposed.backup, fallback);
       const prior = await tx.migrationRecord.count({
         where: { workspace_id: workspace, fingerprint: incoming.fingerprint },
       });

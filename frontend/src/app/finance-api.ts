@@ -28,10 +28,17 @@ import type {
   ReportType,
 } from "@/features/planning/report-data";
 import type {
+  Duplicate,
   ReviewRow,
   StatementContext,
 } from "@/features/statement-import/import-review";
 import type { StatementSpec } from "@/features/statement-import/statement-fixtures";
+import type {
+  ExtractionSummary,
+  StatementFormat,
+  StatementMapping,
+  UploadPreview,
+} from "@/features/statement-import/upload-contract";
 
 const projection = z.object({
   revision: z.number().int().nonnegative().safe(),
@@ -52,11 +59,23 @@ export type Settings = {
 export type DashboardView = {
   month: string;
   summary: FinancialSummary;
+  contributions: number;
+  spending: Record<ExpenseScope, TotalCategory[]>;
+  outstanding: number;
+  vendors: { id: string; pending: number }[];
+  events: {
+    id: string;
+    spent: number;
+    monthly: number;
+    allocated: number;
+    allocatedActual: number;
+  }[];
   budget: Omit<BudgetView, "transactions" | "rows"> & {
     rows: Omit<BudgetView["rows"][number], "transactions" | "category">[];
   };
   accounts: ({ id: string } & AccountPosition)[];
   recent: Transaction[];
+  related: Transaction[];
   trend: ({ month: string } & FinancialSummary)[];
   obligations: {
     recurring: ReturnType<typeof listOccurrences>;
@@ -70,7 +89,19 @@ export type MonthlyView = {
   prior: FinancialSummary;
   categories: TotalCategory[];
   priorCategories: TotalCategory[];
-  daily: ({ date: string } & FinancialSummary)[];
+  entryCount: number;
+  priorCount: number;
+  full: FinancialSummary;
+  contributions: number;
+  essential: number;
+  discretionary: number;
+  largest: { merchant: string; amountInPaise: number } | null;
+  history: ({ month: string } & FinancialSummary)[];
+  daily: ({
+    date: string;
+    spendingRows: number;
+    hasExpense: boolean;
+  } & FinancialSummary)[];
 };
 export type ReportsView = {
   type: ReportType;
@@ -91,8 +122,13 @@ export type LedgerPage = {
 };
 export type QueryParams = Record<string, string | number | undefined>;
 export type ReviewResponse =
-  | { state: "completed"; context: StatementContext; rows: ReviewRow[] }
-  | { state: "empty" | "failed"; message: string };
+  | {
+      state: "completed";
+      context: StatementContext;
+      rows: (ReviewRow & { duplicate: Duplicate })[];
+      summary?: ExtractionSummary;
+    }
+  | { state: "empty" | "failed"; message: string; summary?: ExtractionSummary };
 type WriteArgs = { request: RemoteRequest; revision: number; key: string };
 export type BackupImpact = {
   counts: Record<string, number>;
@@ -189,6 +225,49 @@ export const financeApi = workspaceApi.injectEndpoints({
     >({
       query: (params) => ({ url: "reports/monthly-expenses", params }),
       providesTags: ["Monthly"],
+    }),
+    reminders: builder.query<
+      ApiEnvelope<{ id: string; text: string; path: string }[]>,
+      string
+    >({
+      query: (month) => ({ url: "reminders", params: { month } }),
+      providesTags: ["WorkspaceView"],
+    }),
+    uploadStatement: builder.mutation<
+      UploadPreview,
+      {
+        file: File;
+        format: StatementFormat;
+        spec: StatementSpec;
+      }
+    >({
+      query: ({
+        file,
+        format,
+        spec: { accountId, institution, period, type },
+      }) => ({
+        url: "imports/extract",
+        method: "POST",
+        params: { format, accountId, institution, period, type },
+        headers: { "Content-Type": "application/octet-stream" },
+        body: file,
+      }),
+    }),
+    reviewStatement: builder.mutation<
+      ApiEnvelope<ReviewResponse>,
+      { id: string; mapping: StatementMapping }
+    >({
+      query: ({ id, mapping }) => ({
+        url: "imports/extract/" + encodeURIComponent(id) + "/review",
+        method: "POST",
+        body: mapping,
+      }),
+    }),
+    discardStatement: builder.mutation<void, string>({
+      query: (id) => ({
+        url: "imports/extract/" + encodeURIComponent(id),
+        method: "DELETE",
+      }),
     }),
     budgets: builder.query<ApiEnvelope<BudgetView>, string>({
       query: (month) => ({ url: "budgets", params: { month } }),

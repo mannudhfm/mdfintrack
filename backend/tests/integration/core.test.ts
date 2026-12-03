@@ -5,8 +5,11 @@ import { api, asset, expense, write } from "../support/finance.js";
 import { todayInIndia } from "../../src/finance/core.js";
 
 const suite = createApiFixture();
+const scopedReports = createApiFixture();
 beforeAll(suite.verify);
 afterAll(suite.close);
+beforeAll(scopedReports.verify);
+afterAll(scopedReports.close);
 
 it("keeps date-only postings on their original side of the India month boundary", async () => {
   expect(todayInIndia(new Date("2026-11-30T18:29:59Z"))).toBe("2026-11-30");
@@ -113,6 +116,78 @@ it("persists a workspace ledger, excludes transfers, and filters transaction pag
     5,
   ).expect(422);
 }, 20000);
+
+it("joins older expenses for a scoped report and its paged refund details", async () => {
+  const member = await scopedReports.register();
+  await write(member, "post", "/accounts", {
+    ...asset("cash", 10000),
+    openingDate: "2026-01-01",
+  }).expect(201);
+  await write(
+    member,
+    "post",
+    "/transactions",
+    {
+      ...expense("old-expense", 1000),
+      date: "2026-05-01",
+      expenseClassification: "essential",
+    },
+    1,
+  ).expect(201);
+  await write(
+    member,
+    "post",
+    "/refunds",
+    {
+      id: "november-refund",
+      date: "2026-11-30",
+      accountId: "cash",
+      originalTransactionId: "old-expense",
+      amountInPaise: 400,
+      merchant: "Fictional return",
+    },
+    2,
+  ).expect(201);
+  const report = (
+    await member.agent
+      .get(api + "/reports/monthly-expenses?month=2026-11&scope=regular")
+      .expect(200)
+  ).body.data;
+  expect(report).toMatchObject({
+    totals: { regular: -400, expenses: -400 },
+    essential: -400,
+    discretionary: 0,
+    categories: [{ id: "category-food-groceries", amount: -400 }],
+    daily: [
+      {
+        date: "2026-11-30",
+        expenses: -400,
+        spendingRows: 1,
+        hasExpense: false,
+      },
+    ],
+  });
+  const day = (
+    await member.agent
+      .get(
+        api +
+          "/transactions?from=2026-11-30&to=2026-11-30&scope=regular&spending=true",
+      )
+      .expect(200)
+  ).body.data;
+  expect(day.items).toMatchObject([{ id: "november-refund" }]);
+  expect(day.related).toEqual(
+    expect.arrayContaining([expect.objectContaining({ id: "old-expense" })]),
+  );
+  const dashboard = (
+    await member.agent.get(api + "/dashboard?month=2026-11").expect(200)
+  ).body.data;
+  expect(dashboard).toMatchObject({
+    accounts: [{ id: "cash", position: 9400, count: 2 }],
+    recent: [{ id: "november-refund" }],
+    related: [{ id: "old-expense" }],
+  });
+});
 
 it("replays a committed mutation, rejects changed payload and stale writes, and isolates nested resources", async () => {
   const owner = await suite.register(),

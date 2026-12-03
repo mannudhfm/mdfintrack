@@ -9,11 +9,11 @@ Use npm, Vite, Tailwind CSS, React Router, Redux Toolkit, Recharts, Lucide, Reac
 - Private writes use the API revision and idempotency key. The versioned browser repository serves only explicit demo mode and browser migration. Keep API data out of persistent client caches.
 - Preserve keyboard focus and semantic labels. Use design tokens for both themes and check layouts down to a 320px viewport.
 - Use fictional demo data. Keep statement documents and environment files out of Git.
-- Keep vendor and contribution actuals in the shared ledger. Store draft import rows only in the wizard. Keep file selection limited to metadata and use demo fixtures for extraction.
+- Keep vendor and contribution actuals in the shared ledger. Demo file selection uses metadata and fictional fixtures. Signed-in CSV and XLSX uploads use the bounded parser worker and an expiring workspace- and session-bound draft. Keep raw files and draft rows out of persistent storage.
 - Validate a full import or undo, save through the versioned repository, and publish the resulting state to Redux only after the save succeeds.
 - Keep recurring occurrences, goal reservations, and simulations separate from booked movements. A loan owns one liability account. Disbursement and principal repayment use paired transfers, and interest and fees use regular expenses.
 - Commit grouped planning mutations, imports, reversals, and authenticated restore on the server before publishing success. Demo operations commit through the browser repository. Reset is a demo-only action.
-- Obtain approval before Phase 6. Leave the local repository without remotes unless the user requests one.
+- Obtain approval before Phase 6D or further scope. Leave the local repository without remotes unless the user requests one.
 - Every server financial mutation must run through `withWorkspaceWrite` after authorization. Use its transaction client for all workspace-qualified reads and writes, including idempotency and audit records. Keep network calls outside the lock.
 - Keep integration tests on the isolated PostgreSQL test service. Verify the live test database and restricted role before fixtures or cleanup. Keep runtime and migration credentials separate.
 - Use the isolated test service for benchmarks and recovery drills. Run deliberate PostgreSQL downtime checks in a separate test window.

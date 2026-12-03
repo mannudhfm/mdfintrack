@@ -15,6 +15,7 @@ Use this checklist for a future controlled release. Phase 5H validates local rel
 - [ ] Provision a migration owner and a separate least-privilege runtime role. Verify both identities against the intended production database before changes. Size the pool limit across replicas. The default is eight connections per process.
 - [ ] Supply `DATABASE_URL` and `PRODUCTION_MIGRATION_DATABASE_URL` as separate deployment secrets. Run the commands below only from a reviewed production job. Validate the backup and recovery target before applying a forward migration. [Prisma 7 migrate deploy](https://www.prisma.io/docs/cli/v7/migrate/deploy)
 - [ ] Configure encrypted scheduled archives, retention, access controls, RPO/RTO, and a tested restore procedure. Check the 10 MiB workspace JSON import limit against the expected ledger sizes. [Recovery procedure](RECOVERY.md)
+- [ ] Validate the 10,000-posting baseline against representative production data and concurrent access. Use 50,000 postings as an extended target. Exercise database archive recovery for larger datasets before accepting them. [Local benchmarks](PERFORMANCE.md)
 
 ```powershell
 $env:NODE_ENV = 'production'
@@ -29,4 +30,5 @@ npm.cmd run db:status --prefix backend
 - [ ] Point the process monitor at `/api/v1/health` and the traffic router at `/api/v1/ready`. Check readiness recovery and graceful shutdown on the intended host.
 - [ ] Connect structured error monitoring using request IDs. Confirm filtering for session material, secrets, and financial values before sending logs to a service.
 - [ ] Review residual security findings and large-ledger performance against the intended usage. Confirm intentionally scoped browser coverage and test Safari and representative devices when available.
+- [ ] Route a statement workflow to the same API process from upload through confirmation. Validate worker memory, upload saturation, and timeouts under expected demand. Document the supported generic formats and require sanitized fixtures before claiming support for particular bank layouts. [Statement import](STATEMENT_IMPORT.md)
 - [ ] Sign off on deployment, rollback, and recovery ownership. [Security review](SECURITY_REVIEW.md)

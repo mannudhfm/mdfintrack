@@ -155,6 +155,7 @@ function ReviewEditor({
             <input
               type="date"
               value={draft.date}
+              readOnly={Boolean(context.previewId)}
               required
               onChange={(e) => update({ date: e.target.value })}
             />
@@ -185,6 +186,7 @@ function ReviewEditor({
             Posting account
             <select
               value={draft.accountId}
+              disabled={Boolean(context.previewId)}
               onChange={(e) =>
                 update({ accountId: e.target.value, keepSeparate: false })
               }
@@ -323,6 +325,15 @@ function ReviewEditor({
         )}
         <div className="dialog-actions">
           <Button onClick={onClose}>Cancel</Button>
+          <Button
+            variant="ghost"
+            disabled={run.pending}
+            onClick={() =>
+              onSave({ ...draft, classStatus: "Needs review", selected: false })
+            }
+          >
+            Mark as needs review
+          </Button>
           <Button variant="primary" type="submit" disabled={run.pending}>
             Save correction
           </Button>
@@ -659,7 +670,9 @@ export function ReviewTable({
       {raw && (
         <FinanceDialog
           title="Extracted source row"
-          description="Fictional statement data."
+          description={
+            context.previewId ? context.name : "Fictional statement data."
+          }
           onClose={() => setRaw(undefined)}
         >
           <dl className="finance-facts">

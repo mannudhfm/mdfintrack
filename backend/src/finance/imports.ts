@@ -1,8 +1,9 @@
-import { randomUUID } from "node:crypto";
-import { Router } from "express";
+import { createHash, randomUUID } from "node:crypto";
+import { raw, Router } from "express";
 import { z } from "zod";
 import type { PrismaClient } from "../generated/prisma/client.js";
-import { invalid, input } from "../http/errors.js";
+import { ApiError, invalid, input, missing } from "../http/errors.js";
+import { principal } from "../auth/router.js";
 import type { ApiDocs } from "../http/openapi.js";
 import {
   coreCommand,
@@ -22,6 +23,18 @@ import {
   type Dataset,
 } from "./domain.js";
 import { makeFixture } from "../../../frontend/src/features/statement-import/statement-fixtures.js";
+import {
+  STATEMENT_MAX_BYTES,
+  STATEMENT_MAX_ROWS,
+} from "../../../frontend/src/features/statement-import/upload-contract.js";
+import { extractStatement } from "../statements/extract.js";
+import {
+  mappingSchema,
+  normalizeTable,
+  previewTables,
+} from "../statements/normalize.js";
+import { statementDrafts } from "../statements/drafts.js";
+import { StatementError } from "../statements/table.js";
 import {
   allowedStatementTypes,
   duplicateStatus,
@@ -57,10 +70,21 @@ const selection = z.strictObject({
   originalId: idField.optional(),
   eventId: z.union([idField, z.literal("")]).optional(),
 });
-const confirm = z.strictObject({
+const syntheticConfirm = z.strictObject({
   spec,
   rows: z.array(selection).max(25).optional(),
 });
+const confirm = z.union([
+  syntheticConfirm,
+  z.strictObject({
+    previewId: z.uuid(),
+    acknowledgeIssues: z.boolean(),
+    rows: z.array(selection).min(1).max(STATEMENT_MAX_ROWS),
+  }),
+]);
+const upload = spec
+  .omit({ fixture: true })
+  .extend({ format: z.enum(["csv", "xlsx"]) });
 const ruleBody = merchantRuleSchema
   .omit({ id: true })
   .extend({ id: idField.optional() });
@@ -76,6 +100,190 @@ function extract(data: Dataset, body: z.infer<typeof spec>) {
 export function importApi(db: PrismaClient, guards: Guards, docs: ApiDocs) {
   const router = Router();
   const { read, view, write } = financeRoutes(router, db, guards, docs);
+  const drafts = statementDrafts();
+  let activeUploads = 0;
+  router.post(
+    "/imports/extract",
+    guards.requireAuth,
+    guards.csrfWrite,
+    (req, res, next) => {
+      if (!req.is("application/octet-stream"))
+        throw new ApiError(
+          415,
+          "STATEMENT_FORMAT",
+          "Send a CSV or XLSX file as binary data.",
+        );
+      if (activeUploads >= 2)
+        throw new ApiError(
+          429,
+          "STATEMENT_BUSY",
+          "Statement extraction is busy. Try again shortly.",
+        );
+      activeUploads++;
+      const timeout = setTimeout(() => req.destroy(), 15_000).unref();
+      res.once("close", () => {
+        clearTimeout(timeout);
+        activeUploads--;
+      });
+      next();
+    },
+    raw({
+      type: "application/octet-stream",
+      limit: STATEMENT_MAX_BYTES,
+      inflate: false,
+    }),
+    async (req, res) => {
+      const { format, ...requested } = input(upload, req.query);
+      const owner = principal(res);
+      const account = await db.account.findFirst({
+        where: {
+          workspace_id: owner.workspaceId,
+          id: requested.accountId,
+          archived: false,
+        },
+        select: { kind: true, institution: true },
+      });
+      if (!account) throw missing();
+      if (
+        requested.type === "credit"
+          ? account.kind !== "credit"
+          : !["bank", "savings"].includes(account.kind)
+      )
+        throw invalid("Choose a matching active bank or credit card account.");
+      if (!Buffer.isBuffer(req.body)) throw invalid("Choose a statement file.");
+      const controller = new AbortController();
+      res.once("close", () => controller.abort());
+      try {
+        const tables = await extractStatement(
+          format,
+          req.body,
+          controller.signal,
+        );
+        if (controller.signal.aborted) return;
+        const digest = createHash("sha256").update(req.body).digest("hex");
+        const uploadId = drafts.add({
+          workspaceId: owner.workspaceId,
+          sessionId: owner.sessionId,
+          format,
+          digest,
+          tables,
+          spec: {
+            ...requested,
+            institution: account.institution || requested.institution,
+            fixture: "everyday",
+          },
+        });
+        res.status(201).json({ uploadId, sheets: previewTables(tables) });
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        if (error instanceof StatementError) throw invalid(error.message);
+        throw error;
+      }
+    },
+  );
+  docs.add(
+    "/imports/extract",
+    "post",
+    "Extract a CSV or XLSX workbook into an expiring private draft",
+    {
+      private: true,
+      csrf: true,
+      status: 201,
+      query: Object.keys(upload.shape),
+      binaryUpload: true,
+    },
+  );
+  router.post(
+    "/imports/extract/:id/review",
+    guards.requireAuth,
+    guards.csrfWrite,
+    async (req, res) => {
+      const owner = principal(res);
+      const id = input(z.uuid(), req.params.id);
+      const draft = drafts.get(id, owner);
+      const mapping = input(mappingSchema, req.body);
+      const normalized = (() => {
+        try {
+          return normalizeTable(
+            draft.tables,
+            mapping,
+            draft.spec.type === "credit",
+          );
+        } catch (error) {
+          if (error instanceof StatementError) throw invalid(error.message);
+          throw error;
+        }
+      })();
+      const extraction = {
+        state: "completed",
+        name: draft.format.toUpperCase() + " statement",
+        key: draft.format + ":" + draft.digest + ":" + mapping.sheet,
+        rows: normalized.rows,
+      } as const;
+      const previewId = randomUUID();
+      const response = await readView(db, res, async (tx, workspace) => {
+        const { data } = await snapshot(tx, workspace);
+        const issue = specIssue(draft.spec, data);
+        if (issue) throw invalid(issue);
+        if (!normalized.rows.length)
+          return {
+            state: "failed",
+            message:
+              "No valid posting rows were found. Review the mapping and errors.",
+            summary: normalized.summary,
+          };
+        const { context, rows } = makeReview(extraction, draft.spec, data);
+        return {
+          state: "completed",
+          context: { ...context, previewId },
+          summary: normalized.summary,
+          rows: rows.map((row) => ({
+            ...row,
+            duplicate: duplicateStatus(row, context, data, rows),
+          })),
+        };
+      });
+      if (response.data.state === "completed") {
+        const current = drafts.get(id, owner);
+        current.review = {
+          id: previewId,
+          revision: response.revision,
+          extraction,
+          summary: normalized.summary,
+        };
+      } else draft.review = undefined;
+      res.json(response);
+    },
+  );
+  docs.add(
+    "/imports/extract/{id}/review",
+    "post",
+    "Validate a column mapping and prepare a revision-bound statement review",
+    {
+      private: true,
+      csrf: true,
+      body: mappingSchema,
+    },
+  );
+  router.delete(
+    "/imports/extract/:id",
+    guards.requireAuth,
+    guards.csrfWrite,
+    (req, res) => {
+      drafts.discard(input(z.uuid(), req.params.id), principal(res));
+      res.status(204).end();
+    },
+  );
+  docs.add(
+    "/imports/extract/{id}",
+    "delete",
+    "Discard an unposted statement draft",
+    {
+      private: true,
+      csrf: true,
+      status: 204,
+    },
+  );
   read(
     "/imports",
     "List statement import history",
@@ -133,14 +341,44 @@ export function importApi(db: PrismaClient, guards: Guards, docs: ApiDocs) {
   write(
     "post",
     "/imports/confirm",
-    "Confirm selected synthetic rows atomically",
+    "Confirm reviewed statement rows atomically",
     confirm,
-    (data, body) => {
-      const { demo, review } = extract(data, body.spec);
-      if (!review)
-        return "message" in demo
+    (data, body, req, res) => {
+      const staged =
+        "previewId" in body
+          ? drafts.reviewed(body.previewId, principal(res))
+          : undefined;
+      if (staged) {
+        if (
+          staged.review.revision !==
+          Number(req.get("If-Match")?.replaceAll('"', ""))
+        )
+          throw new ApiError(
+            412,
+            "STALE_PREVIEW",
+            "The workspace changed. Review the statement again.",
+          );
+        if (
+          (staged.review.summary.rejected.length ||
+            staged.review.summary.warnings.length) &&
+          !("acknowledgeIssues" in body && body.acknowledgeIssues)
+        )
+          throw invalid(
+            "Acknowledge the extraction and reconciliation warnings before posting.",
+          );
+        const issue = specIssue(staged.draft.spec, data);
+        if (issue) throw invalid(issue);
+      }
+      const synthetic = "spec" in body ? extract(data, body.spec) : undefined;
+      const review = staged
+        ? makeReview(staged.review.extraction, staged.draft.spec, data)
+        : synthetic?.review;
+      if (!review) {
+        const demo = synthetic?.demo;
+        return demo && "message" in demo
           ? demo.message
           : "No statement rows are available.";
+      }
       const overrides = new Map(
         (body.rows ?? []).map((row) => [row.rowId, row]),
       );
@@ -159,6 +397,16 @@ export function importApi(db: PrismaClient, guards: Guards, docs: ApiDocs) {
         if (change.type && !allowedStatementTypes(row).includes(change.type))
           throw invalid(
             "The selected type does not match the extracted statement movement.",
+          );
+        if (
+          staged &&
+          ((change.date !== undefined && change.date !== row.date) ||
+            (change.amount !== undefined && change.amount !== row.amount) ||
+            (change.description !== undefined &&
+              change.description !== row.description))
+        )
+          throw invalid(
+            "Extracted dates, amounts, and descriptions are fixed for this review.",
           );
         return {
           ...row,

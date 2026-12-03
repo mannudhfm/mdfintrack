@@ -128,6 +128,28 @@
   border-color: var(--violet);
   background: var(--hover);
 }
+.statement-preview {
+  max-width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+.statement-preview table {
+  border-collapse: collapse;
+  min-width: 100%;
+  font-size: 0.85rem;
+}
+.statement-preview :is(th, td) {
+  min-width: 8ch;
+  max-width: 25ch;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+.statement-preview thead {
+  background: var(--hover);
+}
 .import-review-table {
   min-width: 970px;
 }

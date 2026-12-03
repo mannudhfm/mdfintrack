@@ -1,6 +1,11 @@
 import { lazy, Suspense } from "react";
 import { createBrowserRouter, type RouteObject } from "react-router-dom";
-import { CredentialsPage, SessionGate } from "@/features/auth/session-ui";
+import {
+  AuthFrame,
+  CredentialsPage,
+  SessionGate,
+} from "@/features/auth/session-ui";
+import { Button } from "@/components/ui/button";
 import { SecurityPage } from "@/features/auth/security-page";
 import { AuthenticatedWorkspace } from "./workspace-view";
 import { AppShell, PlaceholderPage } from "@/layouts/app-shell";
@@ -123,27 +128,42 @@ const pages: RouteObject[] = [
 export const demoMode =
   window.location.pathname === "/demo" ||
   window.location.pathname.startsWith("/demo/");
+
 export const router = createBrowserRouter(
-  demoMode
-    ? [{ element: <AppShell />, children: pages }]
-    : [
-        { path: "login", element: <CredentialsPage key="sign-in" /> },
-        {
-          path: "register",
-          element: <CredentialsPage key="registration" registration />,
-        },
-        {
-          element: <SessionGate />,
-          children: [
+  [
+    {
+      errorElement: (
+        <AuthFrame
+          title="This page could not load"
+          description="Reload MD FinTrack to try this page again."
+        >
+          <Button variant="primary" onClick={() => window.location.reload()}>
+            Reload page
+          </Button>
+        </AuthFrame>
+      ),
+      children: demoMode
+        ? [{ element: <AppShell />, children: pages }]
+        : [
+            { path: "login", element: <CredentialsPage key="sign-in" /> },
             {
-              element: <AuthenticatedWorkspace />,
+              path: "register",
+              element: <CredentialsPage key="registration" registration />,
+            },
+            {
+              element: <SessionGate />,
               children: [
-                ...pages,
-                { path: "settings/security", element: <SecurityPage /> },
+                {
+                  element: <AuthenticatedWorkspace />,
+                  children: [
+                    ...pages,
+                    { path: "settings/security", element: <SecurityPage /> },
+                  ],
+                },
               ],
             },
           ],
-        },
-      ],
+    },
+  ],
   { basename: demoMode ? "/demo" : "/" },
 );

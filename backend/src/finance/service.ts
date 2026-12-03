@@ -95,6 +95,7 @@ export async function snapshot(
     tx,
     workspace,
     transactions!,
+    includeLedger,
   );
   const { financial, month } = workspacePreferences(preferences);
   const data = datasetSchema.parse({

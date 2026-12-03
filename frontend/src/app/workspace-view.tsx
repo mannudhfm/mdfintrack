@@ -23,11 +23,19 @@ function subscribe(update: () => void) {
   };
 }
 const connected = () => navigator.onLine;
+const referenceRoutes = new Set([
+  "/",
+  "/transactions",
+  "/accounts",
+  "/monthly-expenses",
+  "/settings",
+  "/settings/security",
+]);
 export function AuthenticatedWorkspace() {
   const { pathname } = useLocation(),
     dispatch = useAppDispatch();
   const connection = useSyncExternalStore(subscribe, connected);
-  const ledger = pathname === "/transactions" ? "omit" : "include";
+  const ledger = referenceRoutes.has(pathname) ? "omit" : "include";
   const projection = financeApi.useProjectionQuery(ledger);
   const settings = financeApi.useSettingsQuery();
   const initial = useRef(false);

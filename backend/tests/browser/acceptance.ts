@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import axe from "axe-core";
 import {
@@ -10,12 +11,15 @@ import {
   firefox,
   webkit,
   type Browser,
+  type BrowserContext,
   type Page,
 } from "playwright-core";
-import { preview, type PreviewServer } from "vite";
+import { createServer, preview, type ProxyOptions } from "vite";
 import { createApiFixture, demoPassword } from "../support/api.js";
+import { workbook } from "../support/statements.js";
 
 const web = "http://127.0.0.1:15173";
+const development = process.argv.includes("--dev");
 const browsers = { chromium, firefox, webkit };
 const engine = process.env.MDFINTRACK_BROWSER ?? "chromium";
 if (engine !== "chromium" && engine !== "firefox" && engine !== "webkit")
@@ -39,12 +43,13 @@ if (engine === "chromium" && !executablePath)
     "Set MDFINTRACK_CHROME_BINARY to a Chromium-based browser binary.",
   );
 const frontend = fileURLToPath(new URL("../../../frontend/", import.meta.url));
-if (!existsSync(frontend + "dist/sw.js"))
+if (!development && !existsSync(frontend + "dist/sw.js"))
   throw Error("Build the frontend before browser verification.");
 
 const fixture = createApiFixture(web);
 let browser: Browser | undefined,
-  ui: PreviewServer | undefined,
+  closeUi: (() => Promise<void>) | undefined,
+  developmentCache: string | undefined,
   server: ReturnType<typeof fixture.app.listen> | undefined;
 const report = (message: string) => console.log("Passed " + message);
 const waitDashboard = (page: Page) =>
@@ -156,6 +161,266 @@ async function addExpense(page: Page, merchant: string, amount: string) {
     JSON.stringify((await response.json()).error ?? {}),
   );
   await dialog.waitFor({ state: "hidden" });
+}
+
+async function verifyFirstAccount(page: Page) {
+  const dialog = page.getByRole("dialog");
+  await page
+    .getByRole("button", { name: "Add transaction", exact: true })
+    .first()
+    .click();
+  const submit = dialog.getByRole("button", {
+    name: "Add transaction",
+    exact: true,
+  });
+  const continueSetup = dialog.getByRole("button", {
+    name: "Add account to continue",
+    exact: true,
+  });
+  for (const type of ["Income", "Transfer", "Refund", "Expense"]) {
+    await dialog.getByRole("button", { name: type, exact: true }).click();
+    await dialog
+      .getByRole("button", { name: "Add account", exact: true })
+      .waitFor();
+    assert(await continueSetup.isEnabled());
+    assert.equal(await dialog.locator('select[name="accountId"]').count(), 0);
+  }
+  await dialog.getByLabel("Amount in rupees").fill("500");
+  await dialog.getByLabel("Merchant or recipient").fill("Browser fixture food");
+  await dialog
+    .getByLabel("Description")
+    .fill("Entered before creating an account");
+  const date = await dialog.getByLabel("Transaction date").inputValue();
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ width: 320, height: 820 });
+  const addAccount = dialog.getByRole("button", {
+    name: "Add account",
+    exact: true,
+  });
+  await addAccount.click();
+  await dialog.getByRole("heading", { name: "Add account" }).waitFor();
+  assert(
+    await dialog.evaluate(
+      (element) => element.scrollWidth <= element.clientWidth + 1,
+    ),
+  );
+  await page.waitForFunction(
+    () => document.activeElement?.getAttribute("name") === "name",
+  );
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  await page.waitForFunction(
+    () => document.activeElement?.textContent === "Add account",
+  );
+  await continueSetup.click();
+  await dialog.getByLabel("Account name").fill("Browser fixture bank");
+  await dialog.getByLabel("Opening balance", { exact: true }).fill("10000");
+  assert.equal(
+    await dialog.getByLabel("Opening balance date").inputValue(),
+    date,
+  );
+  await dialog
+    .getByRole("button", { name: "Save account", exact: true })
+    .click();
+  await dialog.getByRole("heading", { name: "Add transaction" }).waitFor();
+  const account = (await fetchData(page, "/accounts")).data[0].account;
+  assert.equal(account.name, "Browser fixture bank");
+  await page.waitForFunction(
+    (id) =>
+      document.querySelector<HTMLSelectElement>('select[name="accountId"]')
+        ?.value === id,
+    account.id,
+  );
+  assert.equal(await dialog.getByLabel("Amount in rupees").inputValue(), "500");
+  assert.equal(
+    await dialog.getByLabel("Merchant or recipient").inputValue(),
+    "Browser fixture food",
+  );
+  assert.equal(
+    await dialog.getByLabel("Description").inputValue(),
+    "Entered before creating an account",
+  );
+  await submit.click();
+  await dialog.waitFor({ state: "hidden" });
+  if (viewport) await page.setViewportSize(viewport);
+  const first = (await fetchData(page, "/transactions?type=expense")).data
+    .items[0];
+  assert.equal(first.accountId, account.id);
+  assert.equal(first.amountInPaise, 50_000);
+  report(
+    "first account setup preserves and saves an existing transaction draft",
+  );
+  return first as { id: string; accountId: string; date: string };
+}
+
+async function verifyTransactionAccountRequirements(
+  page: Page,
+  first: { id: string; accountId: string; date: string },
+) {
+  await visit(page, "/transactions");
+  const dialog = page.getByRole("dialog");
+  const open = async (type: string) => {
+    await page
+      .getByRole("button", { name: "Add transaction", exact: true })
+      .click();
+    await dialog.getByRole("button", { name: type, exact: true }).click();
+  };
+  const submit = async () => {
+    await dialog
+      .getByRole("button", { name: "Add transaction", exact: true })
+      .click();
+    await dialog.waitFor({ state: "hidden" });
+  };
+
+  await open("Income");
+  await dialog.getByLabel("Income source").fill("Fictional pay");
+  await dialog.getByLabel("Income category").selectOption("income-salary");
+  await dialog.getByLabel("Amount in rupees").fill("1000");
+  await submit();
+  const income = (await fetchData(page, "/transactions?type=income")).data
+    .items[0];
+  assert.equal(income.accountId, first.accountId);
+  assert.equal(income.amountInPaise, 100_000);
+
+  await open("Transfer");
+  await dialog
+    .getByText(
+      "A transfer needs two accounts. Add a second account to continue.",
+    )
+    .waitFor();
+  await dialog.getByLabel("Amount in rupees").fill("250");
+  await dialog
+    .getByRole("button", { name: "Add account", exact: true })
+    .click();
+  await dialog.getByLabel("Account name").fill("Browser fixture savings");
+  await dialog.getByLabel("Account type").selectOption("savings");
+  await dialog
+    .getByRole("button", { name: "Save account", exact: true })
+    .click();
+  await dialog.getByRole("heading", { name: "Add transaction" }).waitFor();
+  const destination = (await fetchData(page, "/accounts")).data.find(
+    (item: { account: { name: string } }) =>
+      item.account.name === "Browser fixture savings",
+  )?.account;
+  assert(destination);
+  await page.waitForFunction(
+    (id) =>
+      document.querySelector<HTMLSelectElement>(
+        'select[name="destinationAccountId"]',
+      )?.value === id,
+    destination.id,
+  );
+  assert.equal(
+    await dialog.getByLabel("Source account").inputValue(),
+    first.accountId,
+  );
+  await submit();
+  const transfer = (await fetchData(page, "/transactions?type=transfer")).data
+    .items[0];
+  assert.equal(transfer.destinationAccountId, destination.id);
+  assert.equal(transfer.amountInPaise, 25_000);
+
+  await open("Refund");
+  await dialog
+    .locator('select[name="originalTransactionId"]')
+    .selectOption(first.id);
+  await dialog.getByLabel("Receiving account").selectOption(first.accountId);
+  await dialog.getByLabel("Transaction date").fill(first.date);
+  await dialog.getByLabel("Amount in rupees").fill("25");
+  await submit();
+  const refund = (await fetchData(page, "/transactions?type=refund")).data
+    .items[0];
+  assert.equal(refund.originalTransactionId, first.id);
+  assert.equal(refund.amountInPaise, 2500);
+  report(
+    "income, transfer with inline second account, and linked refund posting",
+  );
+}
+
+async function verifyDevelopmentNavigation(page: Page) {
+  const errors: string[] = [];
+  const onError = (error: Error) => errors.push(error.message);
+  page.on("pageerror", onError);
+  try {
+    await waitDashboard(page);
+    const startingDocument = await page.evaluate(() => performance.timeOrigin);
+    const navigation = page.getByRole("navigation", {
+      name: "Main navigation",
+    });
+    async function openEditor() {
+      await page
+        .getByRole("button", { name: "Add transaction", exact: true })
+        .first()
+        .click();
+      const dialog = page.getByRole("dialog", {
+        name: "Add transaction",
+        exact: true,
+      });
+      await dialog.getByRole("textbox", { name: "Amount in rupees" }).waitFor();
+      await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+      await dialog.waitFor({ state: "hidden" });
+    }
+    await openEditor();
+    for (const title of [
+      "All Transactions",
+      "Monthly Expenses",
+      "Accounts",
+      "Categories",
+      "Events & Functions",
+      "Statement Import",
+      "Budgets",
+      "Recurring Expenses",
+      "Savings Goals",
+      "Loans & Debts",
+      "Reports & Insights",
+      "Settings",
+    ]) {
+      await navigation.getByRole("link", { name: title, exact: true }).click();
+      await waitRoute(page, title);
+      if (title === "All Transactions" || title === "Monthly Expenses")
+        await openEditor();
+    }
+    assert.deepEqual(errors, []);
+    assert.equal(
+      await page.evaluate(() => performance.timeOrigin),
+      startingDocument,
+    );
+  } finally {
+    page.off("pageerror", onError);
+  }
+}
+
+async function verifyDevelopmentRecovery(browser: Browser) {
+  const page = await browser.newPage({
+    viewport: { width: 1440, height: 900 },
+  });
+  try {
+    const renderer = page.waitForResponse((response) =>
+      new URL(response.url()).pathname.endsWith("/react-dom_client.js"),
+    );
+    await visit(page, "/demo");
+    assert.equal((await renderer).headers()["cache-control"], "no-cache");
+    await verifyDevelopmentNavigation(page);
+    report(
+      "cold development startup and in-tab demo navigation through all sidebar routes",
+    );
+
+    await visit(page, "/demo");
+    await waitDashboard(page);
+    const reportModule = "**/src/features/planning/reports-page.tsx*";
+    await page.route(reportModule, (route) => route.abort(), { times: 1 });
+    await page
+      .getByRole("link", { name: "Reports & Insights", exact: true })
+      .click();
+    await waitRoute(page, "This page could not load");
+    await page
+      .getByRole("button", { name: "Reload page", exact: true })
+      .click();
+    await waitRoute(page, "Reports & Insights");
+    assert.equal(new URL(page.url()).pathname, "/demo/reports");
+    report("a failed lazy module can be recovered by reloading the same page");
+  } finally {
+    await page.context().close();
+  }
 }
 
 async function verifyConflictsAndRetries(page: Page) {
@@ -480,6 +745,96 @@ async function verifyAdvancedWorkflows(page: Page) {
   const undone = (await fetchData(page, "/imports")).data[0];
   assert(undone.undoneAt);
   report("server-reviewed synthetic statement import and undo");
+
+  await button("Start another import").click();
+  await button("Upload CSV or XLSX").click();
+  const input = page.getByLabel("Select statement file", { exact: true });
+  await input.setInputFiles({
+    name: "synthetic.pdf",
+    mimeType: "application/pdf",
+    buffer: Buffer.from("Fictional PDF"),
+  });
+  await page.getByText(/Real PDF extraction is planned/).waitFor();
+  await input.setInputFiles({
+    name: "synthetic.csv",
+    mimeType: "text/csv",
+    buffer: Buffer.from(
+      "Date,Description,Debit,Reference\n2026-11-29,Synthetic browser shop,1.23,browser-fixture-001",
+    ),
+  });
+  await button("Extract statement").click();
+  await page.getByRole("region", { name: "Statement row preview" }).waitFor();
+  const viewport = page.viewportSize();
+  if (viewport) {
+    await page.setViewportSize({ width: 320, height: 820 });
+    assert(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+    );
+    await scan(page, "CSV mapping at 320px");
+    await page.setViewportSize(viewport);
+  }
+  await button("Validate mapped rows").click();
+  await button("Continue to classification").click();
+  await button("Review transactions").click();
+  assert.equal((await fetchData(page, "/imports")).data.length, 1);
+  await button("Edit").filter({ visible: true }).click();
+  await dialog.getByLabel("Transaction type").selectOption("expense");
+  await dialog
+    .getByRole("combobox", { name: /^Category\b/i })
+    .selectOption("category-food-groceries");
+  await dialog
+    .getByLabel("Always categorize matching transactions this way")
+    .check();
+  await submit("Save correction");
+  await button("Review confirmation").click();
+  await button("Review statement again").click();
+  await button("Validate mapped rows").click();
+  await button("Continue to classification").click();
+  await button("Review transactions").click();
+  await button("Review confirmation").click();
+  await button("Confirm import").click();
+  await page.getByRole("heading", { name: "Import complete" }).waitFor();
+  const fileBatch = (await fetchData(page, "/imports")).data.find(
+    (row: { name: string }) => row.name === "CSV statement",
+  );
+  assert(fileBatch?.statementKey.startsWith("csv:"));
+  await button("Undo import").click();
+  await submit("Confirm undo");
+  assert(
+    (await fetchData(page, "/imports")).data.find(
+      (row: { id: string }) => row.id === fileBatch.id,
+    )?.undoneAt,
+  );
+  report(
+    "real CSV selection, mapping, rule creation, preview refresh, confirmation and undo",
+  );
+  await button("Start another import").click();
+  await input.setInputFiles({
+    name: "synthetic.xlsx",
+    mimeType:
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    buffer: workbook({ epoch1904: true }),
+  });
+  await button("Extract statement").click();
+  await page.getByLabel("Workbook sheet").selectOption("1");
+  await page.getByLabel("Header row number").fill("3");
+  await page.getByLabel("Transaction date column").selectOption("0");
+  await page.getByLabel("Description column").selectOption("1");
+  await page.getByLabel("Debit column").selectOption("2");
+  await button("Validate mapped rows").click();
+  await page.getByText("1 invalid rows excluded", { exact: true }).click();
+  await page.getByText(/Cached values were ignored/).waitFor();
+  await button("Discard draft").click();
+  await dialog
+    .getByRole("button", { name: "Discard import", exact: true })
+    .click();
+  await button("Extract statement").waitFor();
+  assert.equal((await fetchData(page, "/imports")).data.length, 2);
+  report(
+    "real XLSX sheet selection, manual mapping, formula rejection and discard",
+  );
 }
 
 async function verifyTransfersAndRefunds(page: Page) {
@@ -544,6 +899,100 @@ async function verifyTransfersAndRefunds(page: Page) {
   report("ledger transfer and partial refund with over-refund protection");
 }
 
+async function verifyPwa(
+  second: Page,
+  b: BrowserContext,
+  original: string | null,
+) {
+  await visit(second, "/");
+  await waitDashboard(second);
+  await second.waitForFunction(() =>
+    Boolean(navigator.serviceWorker?.controller),
+  );
+  await waitDashboard(second);
+  const cache = await second.evaluate(async () => {
+    const keys = await caches.keys();
+    const requests = await Promise.all(
+      keys.map(async (key) =>
+        (await (await caches.open(key)).keys()).map(
+          (r) => new URL(r.url).pathname,
+        ),
+      ),
+    );
+    return requests.flat();
+  });
+  assert(cache.includes("/index.html"));
+  assert(cache.every((path) => !path.startsWith("/api")));
+  const manifest = await second.request.get(web + "/manifest.webmanifest");
+  assert.equal((await manifest.json()).display, "standalone");
+  if (engine === "chromium") {
+    const installProfile = await chromium.launchPersistentContext("", {
+      headless: true,
+      executablePath,
+    });
+    try {
+      const installPage =
+        installProfile.pages()[0] ?? (await installProfile.newPage());
+      await visit(installPage, "/demo");
+      await waitDashboard(installPage);
+      await installPage.evaluate(async () => {
+        await navigator.serviceWorker.ready;
+      });
+      const cdp = await installProfile.newCDPSession(installPage);
+      const installable = await cdp.send("Page.getInstallabilityErrors");
+      assert.deepEqual(installable.installabilityErrors, []);
+      await cdp.detach();
+    } finally {
+      await installProfile.close();
+    }
+    report("PWA installability in a regular Chromium profile");
+  }
+
+  await second.bringToFront();
+  await second
+    .getByRole("button", { name: "Add transaction", exact: true })
+    .first()
+    .click();
+  const offlineEditor = second.getByRole("dialog");
+  await offlineEditor
+    .getByRole("textbox", { name: "Amount in rupees" })
+    .fill("1");
+  await offlineEditor
+    .getByRole("textbox", { name: /Merchant/ })
+    .fill("Offline fixture");
+  await b.setOffline(true);
+  await offlineEditor
+    .getByRole("button", { name: "Add transaction", exact: true })
+    .click();
+  await offlineEditor
+    .getByRole("alert")
+    .filter({ hasText: "You are offline" })
+    .waitFor();
+  assert.equal(
+    await second.evaluate(() => localStorage.getItem("mdft-finance")),
+    original,
+  );
+  await second.reload();
+  await waitRoute(second, "Connection unavailable");
+  assert.equal(
+    await second
+      .getByText("Migrated workspace extra food", { exact: true })
+      .count(),
+    0,
+  );
+  await visit(second, "/demo");
+  await waitDashboard(second);
+  await b.setOffline(false);
+  assert.equal(
+    (await fetchData(second, "/transactions?search=Offline%20fixture")).data
+      .pagination.total,
+    0,
+  );
+  report(
+    "PWA shell caching, offline connection state, and private API cache exclusion",
+  );
+}
+
 try {
   await fixture.verify();
   server = fixture.app.listen(0, "127.0.0.1");
@@ -551,44 +1000,54 @@ try {
   const endpoint = server.address();
   if (!endpoint || typeof endpoint === "string")
     throw Error("Unable to start the isolated API listener.");
-  ui = await preview({
-    root: frontend,
-    preview: {
-      host: "127.0.0.1",
-      port: 15173,
-      strictPort: true,
-      proxy: {
-        "/api": {
-          target: "http://127.0.0.1:" + endpoint.port,
-          configure(proxy) {
-            // Drop the first response after Express commits, independently of browser interception.
-            proxy.on("proxyRes", (upstream, request, response) => {
-              if (
-                !retryProbe ||
-                request.method !== "POST" ||
-                request.url !== "/api/v1/transactions"
-              )
-                return;
-              retryProbe.push({
-                key: request.headers["idempotency-key"],
-                status: upstream.statusCode,
-                replayed: upstream.headers["idempotency-replayed"],
-              });
-              if (retryProbe.length === 1 && upstream.statusCode === 201) {
-                upstream.resume();
-                response.destroy();
-              }
-            });
-          },
-        },
+  const proxy: Record<string, ProxyOptions> = {
+    "/api": {
+      target: "http://127.0.0.1:" + endpoint.port,
+      configure(proxy) {
+        // Drop the first response after Express commits, independently of browser interception.
+        proxy.on("proxyRes", (upstream, request, response) => {
+          if (
+            !retryProbe ||
+            request.method !== "POST" ||
+            request.url !== "/api/v1/transactions"
+          )
+            return;
+          retryProbe.push({
+            key: request.headers["idempotency-key"],
+            status: upstream.statusCode,
+            replayed: upstream.headers["idempotency-replayed"],
+          });
+          if (retryProbe.length === 1 && upstream.statusCode === 201) {
+            upstream.resume();
+            response.destroy();
+          }
+        });
       },
     },
-  });
+  };
+  const listener = { host: "127.0.0.1", port: 15173, strictPort: true, proxy };
+  if (development) {
+    developmentCache = await mkdtemp(
+      join(frontend, "node_modules", ".mdft-browser-"),
+    );
+    const ui = await createServer({
+      root: frontend,
+      cacheDir: developmentCache,
+      server: listener,
+    });
+    closeUi = () => ui.close();
+    await ui.listen();
+  } else {
+    const ui = await preview({ root: frontend, preview: listener });
+    closeUi = () =>
+      new Promise((resolve) => ui.httpServer.close(() => resolve()));
+  }
   browser = await browserType.launch({
     headless: true,
     executablePath: engine === "chromium" ? executablePath : undefined,
   });
   console.log(engine + " " + browser.version());
+  if (development) await verifyDevelopmentRecovery(browser);
   const a = await browser.newContext({
     viewport: { width: 1440, height: 900 },
   });
@@ -611,20 +1070,7 @@ try {
   );
   report("registration and redirect with empty PostgreSQL workspace");
 
-  await visit(p, "/accounts");
-  await waitRoute(p, "Accounts");
-  await p.getByRole("button", { name: "Add account", exact: true }).click();
-  let dialog = p.getByRole("dialog");
-  await dialog.locator('input[name="name"]').fill("Browser fixture bank");
-  await dialog.locator('input[name="opening"]').fill("10000");
-  await dialog.getByRole("button", { name: "Save account" }).click();
-  await dialog.waitFor({ state: "hidden" });
-  const account = (await fetchData(p, "/accounts")).data[0].account;
-  assert.equal(account.name, "Browser fixture bank");
-  await visit(p, "/");
-  await waitDashboard(p);
-  await addExpense(p, "Browser fixture food", "500");
-  const firstRow = (await fetchData(p, "/transactions")).data.items[0];
+  const firstRow = await verifyFirstAccount(p);
   await p.reload();
   await waitDashboard(p);
   await p.getByText("Browser fixture food", { exact: true }).waitFor();
@@ -646,6 +1092,7 @@ try {
     "account and expense persistence across refresh and another browser session",
   );
   await verifyConflictsAndRetries(p);
+  await verifyTransactionAccountRequirements(p, firstRow);
 
   const b = await browser.newContext({
     acceptDownloads: true,
@@ -671,7 +1118,9 @@ try {
   await second
     .getByRole("button", { name: "Preview browser migration" })
     .click();
-  dialog = second.getByRole("dialog", { name: "Confirm browser migration" });
+  let dialog = second.getByRole("dialog", {
+    name: "Confirm browser migration",
+  });
   await dialog.getByText("₹50,500", { exact: true }).waitFor();
   await dialog.getByRole("button", { name: "Migrate browser data" }).click();
   await dialog.waitFor({ state: "hidden" });
@@ -772,6 +1221,13 @@ try {
 
   await verifyTransfersAndRefunds(second);
   await verifyAdvancedWorkflows(second);
+  if (development) {
+    await visit(second, "/");
+    await verifyDevelopmentNavigation(second);
+    report(
+      "in-tab signed-in navigation and transaction dialogs through the development server",
+    );
+  }
   await layout(second, bytes);
   const sibling = await a.newPage();
   await visit(sibling, "/");
@@ -792,93 +1248,7 @@ try {
   assert.deepEqual(errors, []);
   report("server and cross-tab logout and protected history");
 
-  await visit(second, "/");
-  await waitDashboard(second);
-  await second.waitForFunction(() =>
-    Boolean(navigator.serviceWorker?.controller),
-  );
-  await waitDashboard(second);
-  const cache = await second.evaluate(async () => {
-    const keys = await caches.keys();
-    const requests = await Promise.all(
-      keys.map(async (key) =>
-        (await (await caches.open(key)).keys()).map(
-          (r) => new URL(r.url).pathname,
-        ),
-      ),
-    );
-    return requests.flat();
-  });
-  assert(cache.includes("/index.html"));
-  assert(cache.every((path) => !path.startsWith("/api")));
-  const manifest = await second.request.get(web + "/manifest.webmanifest");
-  assert.equal((await manifest.json()).display, "standalone");
-  if (engine === "chromium") {
-    const installProfile = await chromium.launchPersistentContext("", {
-      headless: true,
-      executablePath,
-    });
-    try {
-      const installPage =
-        installProfile.pages()[0] ?? (await installProfile.newPage());
-      await visit(installPage, "/demo");
-      await waitDashboard(installPage);
-      await installPage.evaluate(async () => {
-        await navigator.serviceWorker.ready;
-      });
-      const cdp = await installProfile.newCDPSession(installPage);
-      const installable = await cdp.send("Page.getInstallabilityErrors");
-      assert.deepEqual(installable.installabilityErrors, []);
-      await cdp.detach();
-    } finally {
-      await installProfile.close();
-    }
-    report("PWA installability in a regular Chromium profile");
-  }
-
-  await second.bringToFront();
-  await second
-    .getByRole("button", { name: "Add transaction", exact: true })
-    .first()
-    .click();
-  const offlineEditor = second.getByRole("dialog");
-  await offlineEditor
-    .getByRole("textbox", { name: "Amount in rupees" })
-    .fill("1");
-  await offlineEditor
-    .getByRole("textbox", { name: /Merchant/ })
-    .fill("Offline fixture");
-  await b.setOffline(true);
-  await offlineEditor
-    .getByRole("button", { name: "Add transaction", exact: true })
-    .click();
-  await offlineEditor
-    .getByRole("alert")
-    .filter({ hasText: "You are offline" })
-    .waitFor();
-  assert.equal(
-    await second.evaluate(() => localStorage.getItem("mdft-finance")),
-    original,
-  );
-  await second.reload();
-  await waitRoute(second, "Connection unavailable");
-  assert.equal(
-    await second
-      .getByText("Migrated workspace extra food", { exact: true })
-      .count(),
-    0,
-  );
-  await visit(second, "/demo");
-  await waitDashboard(second);
-  await b.setOffline(false);
-  assert.equal(
-    (await fetchData(second, "/transactions?search=Offline%20fixture")).data
-      .pagination.total,
-    0,
-  );
-  report(
-    "PWA shell caching, offline connection state, and private API cache exclusion",
-  );
+  if (!development) await verifyPwa(second, b, original);
 
   await visit(second, "/");
   await waitDashboard(second);
@@ -961,10 +1331,14 @@ try {
   await b.close();
 } finally {
   await browser?.close();
-  await new Promise<void>((resolve) => {
-    if (ui) ui.httpServer.close(() => resolve());
-    else resolve();
-  });
+  await closeUi?.();
+  if (developmentCache) {
+    assert.match(
+      relative(join(frontend, "node_modules"), developmentCache),
+      /^\.mdft-browser-[a-z\d]+$/i,
+    );
+    await rm(developmentCache, { recursive: true, force: true });
+  }
   await new Promise<void>((resolve) => {
     if (server) server.close(() => resolve());
     else resolve();

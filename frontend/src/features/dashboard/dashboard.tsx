@@ -143,10 +143,10 @@ export function Dashboard() {
   });
   const view = official.currentData?.data;
   const [transactionOpen, setTransactionOpen] = useState(false);
-  const index = indexById(ledger);
+  const index = indexById(view ? [...view.recent, ...view.related] : ledger);
   const categoryIndex = indexById(categories);
   const entries = withinRange(ledger, monthRange(month));
-  const contributions = contributionIncome(entries);
+  const contributions = view?.contributions ?? contributionIncome(entries);
   const summary = view?.summary ?? summarizeLedger(entries, index);
   const previous =
     view?.trend.at(-2) ??
@@ -190,16 +190,20 @@ export function Dashboard() {
     view?.obligations.loans ??
     loanObligations(data, monthRange(paymentsMonth), dateOnly(new Date()));
   const asOf = monthRange(month).to;
-  const outstanding = data.planning.loans.reduce(
-    (sum, loan) => sum + loanOutstanding(data, loan, asOf),
-    0,
-  );
+  const outstanding =
+    view?.outstanding ??
+    data.planning.loans.reduce(
+      (sum, loan) => sum + loanOutstanding(data, loan, asOf),
+      0,
+    );
   const vendorPayments = data.vendors
     .filter(({ due }) => due.startsWith(paymentsMonth + "-"))
     .map((vendor) => ({
       vendor,
       event: data.events.find(({ id }) => id === vendor.eventId),
-      pending: vendorFinancials(vendor, ledger, index).pending,
+      pending:
+        view?.vendors.find(({ id }) => id === vendor.id)?.pending ??
+        vendorFinancials(vendor, ledger, index).pending,
     }))
     .filter(
       ({ event, pending }) =>
@@ -364,8 +368,13 @@ export function Dashboard() {
         <CashFlow data={history} month={month} />
         <SpendingBreakdown
           totalsForScope={(scope) =>
-            [...totalsByCategory(entries, index, scope)]
-              .flatMap(([id, { amount }]) => {
+            (
+              view?.spending[scope] ??
+              [...totalsByCategory(entries, index, scope)].map(
+                ([id, value]) => ({ id, ...value }),
+              )
+            )
+              .flatMap(({ id, amount }) => {
                 const category = categoryIndex.get(id);
                 return category && amount !== 0
                   ? [{ name: category.name, amount, color: category.color }]
@@ -609,23 +618,30 @@ export function Dashboard() {
             <p className="empty-text">No events in progress.</p>
           )}
           {activeEvents.map(({ id, name, budget }) => {
-            const finance = eventFinancials(data, id);
-            const monthly = eventFinancials(data, id, monthRange(month));
-            const spent = finance.netSpent;
-            const allocations = data.allocations.filter(
-              (item) => item.eventId === id && !item.archived,
-            );
-            const allocated = allocations.reduce(
-              (sum, item) => sum + item.amount,
-              0,
-            );
-            const allocatedActual = [
-              ...allocationFinancials(
-                allocations,
-                finance.rows,
-                index,
-              ).values(),
-            ].reduce((sum, item) => sum + item.amount, 0);
+            const { spent, monthly, allocated, allocatedActual } =
+              view?.events.find((event) => event.id === id) ??
+              (() => {
+                const finance = eventFinancials(data, id);
+                const allocations = data.allocations.filter(
+                  (item) => item.eventId === id && !item.archived,
+                );
+                return {
+                  spent: finance.netSpent,
+                  monthly: eventFinancials(data, id, monthRange(month))
+                    .netSpent,
+                  allocated: allocations.reduce(
+                    (sum, item) => sum + item.amount,
+                    0,
+                  ),
+                  allocatedActual: [
+                    ...allocationFinancials(
+                      allocations,
+                      finance.rows,
+                      index,
+                    ).values(),
+                  ].reduce((sum, item) => sum + item.amount, 0),
+                };
+              })();
             return (
               <div className="goal" key={id}>
                 <div className="goal-title">
@@ -648,7 +664,7 @@ export function Dashboard() {
                   />
                 )}
                 <small>
-                  {monthLabel(month)} · {inr(monthly.netSpent)} net spending
+                  {monthLabel(month)} · {inr(monthly)} net spending
                   {budget === null ? " · No budget set" : ""}
                 </small>
                 {allocated > 0 && (

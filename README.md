@@ -4,6 +4,8 @@ MD FinTrack is a personal finance tracker for Indian households. Phase 4 adds bu
 
 MD FinTrack offers a signed-in PostgreSQL workspace and a separate browser-local demo. See [local development](docs/LOCAL_DEVELOPMENT.md), the [REST API](docs/API.md), and the [database schema and ERD](docs/DATABASE_SCHEMA.md).
 
+Signed-in workspaces can map and review generic INR CSV and XLSX statements before posting. The demo continues to use fictional fixtures. [Statement import walkthrough](docs/STATEMENT_IMPORT.md)
+
 The [security review](docs/SECURITY_REVIEW.md), [performance results](docs/PERFORMANCE.md), [recovery guide](docs/RECOVERY.md), and [production checklist](docs/PRODUCTION_READINESS.md) cover release verification and operating limits.
 
 ## Local development
@@ -38,7 +40,7 @@ React, TypeScript, Vite, Tailwind CSS, shadcn/ui, Redux Toolkit, React Router, R
 - `frontend/src/features/financial` contains the data models, validated commands, shared calculations, demo seed, and persistence adapter.
 - `frontend/src/features` contains the dashboard, transactions, monthly expenses, categories, accounts, and theme.
 - `frontend/src/features/events` contains event workspaces and their budget, vendor, and contribution workflows.
-- `frontend/src/features/statement-import` contains the replaceable demo extractor, review tools, merchant rules, batch commands, and history.
+- `frontend/src/features/statement-import` contains the demo extractor, file mapping, review, merchant rules, batch commands, and history. The authenticated parser registry and workers live in `backend/src/statements`.
 - `frontend/src/features/planning` contains budgets, recurrence, savings, loans, reports, settings, and their command and export helpers.
 - `frontend/src/mocks` contains fictional ledger fixtures.
 - `frontend/public` contains app icons and the web manifest.

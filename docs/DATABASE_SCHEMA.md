@@ -105,4 +105,6 @@ The helper uses Read Committed so a second writer sees the first writer's commit
 
 Restore detaches financial references and replaces the authorized workspace's financial records in a single transaction. It preserves authentication, membership, audit history, and migration fingerprints. PostgreSQL constraint rejection rolls the replacement back. Workspace backups preserve statement source metadata for archived import receipts when it exists.
 
+Phase 6 uses the existing import batches and receipts for CSV and XLSX. The statement key records the format, digest, and sheet. Each receipt retains stable source identifiers and optional references. Drafts remain in memory. The Phase 5B migration and workspace-qualified constraints govern confirmed records and undo. [Statement retention](STATEMENT_IMPORT.md)
+
 Financial replacement writes group changed rows in bounded batches. Refund deletions precede original expense deletions, and original expense inserts precede refund inserts. Commands still run with database constraints enabled and a single workspace revision. [Database recovery](RECOVERY.md)

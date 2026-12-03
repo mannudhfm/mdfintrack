@@ -20,19 +20,25 @@ import {
   paymentMethods,
   moneySchema,
   applyFinancialCommand,
-  summarizeAccount,
+  allocationFinancials,
   summarizeLedger,
   monthRange,
   withinRange,
   previousRange,
   indexById,
   totalsByCategory,
-  affectsAccount,
+  contributionIncome,
+  eventFinancials,
+  expenseAmount,
+  matchesScope,
+  originalExpense,
   offsetPeriod,
   percentageChange,
   budgetOverview,
   listOccurrences,
   loanObligations,
+  loanOutstanding,
+  vendorFinancials,
   type Dataset,
   type Transaction,
   type FinancialCommand,
@@ -40,9 +46,12 @@ import {
 } from "./domain.js";
 import { type Row, type Tx } from "./rows.js";
 import { ledgerPageRows } from "./advanced-rows.js";
+import { accountPositions, reportLedger } from "./ledger-reads.js";
 import { idField, mutate, readView, snapshot, type Change } from "./service.js";
 import { paiseNumber } from "../domain/money.js";
+import { assertWorkspaceMoney } from "../repositories/workspaces.js";
 import { transactionCSV } from "../../../frontend/src/features/planning/report-data.js";
+import { getReminders } from "../../../frontend/src/features/planning/reminders.js";
 
 export type Guards = { requireAuth: RequestHandler; csrfWrite: RequestHandler };
 const names = z.object({ id: idField.optional() });
@@ -107,6 +116,7 @@ const rangeQuery = monthQuery.extend({
   scope: scope.default("all"),
 });
 const transactionQuery = rangeQuery.extend({
+  spending: z.enum(["true"]).optional(),
   page: z.coerce.number().int().min(1).max(100000).default(1),
   pageSize: z.coerce.number().int().min(1).max(100).default(20),
   search: z.string().trim().max(100).optional(),
@@ -251,6 +261,8 @@ async function pageLedger(
     filters.push(
       Prisma.sql`t.kind IN ('expense','refund') AND (COALESCE(o.event_id,t.event_id) IS NOT NULL)=${query.scope === "event"}`,
     );
+  else if (query.spending)
+    filters.push(Prisma.sql`t.kind IN ('expense','refund')`);
   if (query.search)
     filters.push(
       Prisma.sql`(strpos(lower(t.merchant),lower(${query.search}))>0 OR strpos(lower(t.description),lower(${query.search}))>0 OR strpos(lower(t.notes),lower(${query.search}))>0)`,
@@ -460,19 +472,22 @@ export function coreApi(db: PrismaClient, guards: Guards, docs: ApiDocs) {
   read(
     "/accounts",
     "List accounts and ledger balances",
-    view((data) =>
-      data.accounts.map((account) => ({
-        account,
-        balance: summarizeAccount(account, data.transactions),
-      })),
-    ),
+    async (_req, tx, workspace) => {
+      await assertWorkspaceMoney(tx, workspace);
+      return accountPositions(tx, workspace);
+    },
   );
   read(
     "/accounts/:id",
     "Read an account and its balance",
-    view((data, req) => {
-      const account = findOwned(data.accounts, pathId(req)),
-        balance = summarizeAccount(account, data.transactions);
+    async (req, tx, workspace) => {
+      const id = pathId(req);
+      await assertWorkspaceMoney(tx, workspace);
+      const result = (await accountPositions(tx, workspace)).find(
+        (entry) => entry.account.id === id,
+      );
+      if (!result) throw missing();
+      const { account, balance } = result;
       return {
         account,
         balance,
@@ -480,7 +495,7 @@ export function coreApi(db: PrismaClient, guards: Guards, docs: ApiDocs) {
           ? (balance.outstanding / account.creditLimit) * 100
           : null,
       };
-    }),
+    },
   );
   read(
     "/accounts/:id/transactions",
@@ -750,18 +765,79 @@ export function coreApi(db: PrismaClient, guards: Guards, docs: ApiDocs) {
   read(
     "/dashboard",
     "Read ledger-backed dashboard summaries",
-    view((data, req) => {
+    async (req, tx, workspace) => {
       const month =
         input(monthQuery, req.query).month ?? todayInIndia().slice(0, 7);
-      const range = monthRange(month),
-        index = indexById(data.transactions),
+      const range = monthRange(month);
+      const upcomingRange = monthRange(offsetPeriod(month, 1));
+      const { data: references } = await snapshot(tx, workspace, false);
+      const active = references.events.filter(
+        ({ status, archived }) => status === "In progress" && !archived,
+      );
+      const vendors = references.vendors.filter(
+        ({ due }) => due >= upcomingRange.from && due <= upcomingRange.to,
+      );
+      const transactions = await reportLedger(
+        tx,
+        workspace,
+        [{ from: monthRange(offsetPeriod(month, -5)).from, to: range.to }],
+        references.planning.loans.length > 0,
+        [
+          ...new Set([
+            ...active.map(({ id }) => id),
+            ...vendors.map(({ eventId }) => eventId),
+          ]),
+        ],
+      );
+      const data = { ...references, transactions };
+      const index = indexById(data.transactions),
         entries = withinRange(data.transactions, range),
         today = todayInIndia();
-      const upcomingRange = monthRange(offsetPeriod(month, 1));
       const budget = budgetOverview(data, month);
+      const recent = [...entries]
+        .sort(
+          (a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id),
+        )
+        .slice(0, 8);
       return {
         month,
         summary: summarizeLedger(entries, index),
+        contributions: contributionIncome(entries),
+        spending: Object.fromEntries(
+          (["all", "regular", "event"] as const).map((scope) => [
+            scope,
+            [...totalsByCategory(entries, index, scope)].map(
+              ([id, result]) => ({ id, ...result }),
+            ),
+          ]),
+        ),
+        outstanding: data.planning.loans.reduce(
+          (sum, loan) => sum + loanOutstanding(data, loan, range.to),
+          0,
+        ),
+        vendors: vendors.map((vendor) => ({
+          id: vendor.id,
+          pending: vendorFinancials(vendor, transactions, index).pending,
+        })),
+        events: active.map(({ id }) => {
+          const finance = eventFinancials(data, id);
+          const allocations = data.allocations.filter(
+            (item) => item.eventId === id && !item.archived,
+          );
+          return {
+            id,
+            spent: finance.netSpent,
+            monthly: eventFinancials(data, id, range).netSpent,
+            allocated: allocations.reduce((sum, item) => sum + item.amount, 0),
+            allocatedActual: [
+              ...allocationFinancials(
+                allocations,
+                finance.rows,
+                index,
+              ).values(),
+            ].reduce((sum, item) => sum + item.amount, 0),
+          };
+        }),
         budget: {
           budget: budget.budget,
           actual: budget.actual,
@@ -778,17 +854,17 @@ export function coreApi(db: PrismaClient, guards: Guards, docs: ApiDocs) {
             }),
           ),
         },
-        accounts: data.accounts
-          .filter((account) => !account.archived && account.type !== "loan")
-          .map((account) => ({
-            id: account.id,
-            ...summarizeAccount(account, data.transactions),
-          })),
-        recent: [...entries]
-          .sort(
-            (a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id),
+        accounts: (await accountPositions(tx, workspace))
+          .filter(({ account }) => !account.archived && account.type !== "loan")
+          .map(({ account, balance }) => ({ id: account.id, ...balance })),
+        recent,
+        related: recent
+          .flatMap((row) =>
+            row.type === "refund"
+              ? [index.get(row.originalTransactionId)!]
+              : [],
           )
-          .slice(0, 8),
+          .filter(Boolean),
         trend: Array.from({ length: 6 }, (_, i) => {
           const m = offsetPeriod(month, i - 5);
           return {
@@ -804,59 +880,134 @@ export function coreApi(db: PrismaClient, guards: Guards, docs: ApiDocs) {
           loans: loanObligations(data, upcomingRange, today),
         },
       };
-    }),
+    },
+    ["month"],
+  );
+  read(
+    "/reminders",
+    "Read notices for the selected workspace period",
+    async (req, tx, workspace) => {
+      const today = todayInIndia();
+      const month = input(monthQuery, req.query).month ?? today.slice(0, 7);
+      const { data } = await snapshot(tx, workspace, false);
+      const transactions = await reportLedger(
+        tx,
+        workspace,
+        [monthRange(month)],
+        data.planning.loans.length > 0,
+      );
+      return getReminders({ ...data, transactions }, today, month);
+    },
     ["month"],
   );
   read(
     "/reports/monthly-expenses",
     "Read period expense, comparison and daily breakdown",
-    view((data, req) => {
+    async (req, tx, workspace) => {
       const query = input(rangeQuery, req.query),
         range = dateRange(query),
-        index = indexById(data.transactions),
         previous =
           query.from && query.to
             ? previousRange(range)
             : monthRange(offsetPeriod(range.from.slice(0, 7), -1));
-      const entries = withinRange(data.transactions, range);
+      const anchor = range.to.slice(0, 7);
+      await assertWorkspaceMoney(tx, workspace);
+      const historyMonths = Array.from({ length: 6 }, (_, i) =>
+        offsetPeriod(anchor, i - 5),
+      );
+      const ledger = await reportLedger(tx, workspace, [
+        range,
+        previous,
+        { from: monthRange(historyMonths[0]!).from, to: monthRange(anchor).to },
+      ]);
+      const index = indexById(ledger);
+      const entries = withinRange(ledger, range);
+      const priorEntries = withinRange(ledger, previous);
       const totals = summarizeLedger(entries, index, query.scope),
-        prior = summarizeLedger(
-          withinRange(data.transactions, previous),
-          index,
-          query.scope,
+        prior = summarizeLedger(priorEntries, index, query.scope);
+      const grouped = new Map<string, Transaction[]>();
+      const movementCount = new Map<string, number>();
+      let essential = 0,
+        discretionary = 0,
+        largest: Transaction | undefined;
+      for (const row of entries) {
+        const group = grouped.get(row.date) ?? [];
+        group.push(row);
+        grouped.set(row.date, group);
+        movementCount.set(
+          row.accountId,
+          (movementCount.get(row.accountId) ?? 0) + 1,
         );
-      const days = [...new Set(entries.map((row) => row.date))].sort();
+        if (row.type === "transfer")
+          movementCount.set(
+            row.destinationAccountId,
+            (movementCount.get(row.destinationAccountId) ?? 0) + 1,
+          );
+        const cost = expenseAmount(row);
+        if (!cost || !matchesScope(row, index, query.scope)) continue;
+        if (originalExpense(row, index)?.expenseClassification === "essential")
+          essential += cost;
+        else discretionary += cost;
+        if (
+          row.type === "expense" &&
+          (!largest || row.amountInPaise > largest.amountInPaise)
+        )
+          largest = row;
+      }
+      const accounts = await tx.account.findMany({
+        where: { workspace_id: workspace },
+        select: { id: true },
+      });
       return {
         range,
         previous,
         totals,
         prior,
+        entryCount: entries.length,
+        priorCount: priorEntries.length,
+        full: summarizeLedger(entries, index),
+        contributions: contributionIncome(entries),
+        essential,
+        discretionary,
+        largest: largest
+          ? { merchant: largest.merchant, amountInPaise: largest.amountInPaise }
+          : null,
+        history: historyMonths.map((month) => ({
+          month,
+          ...summarizeLedger(
+            withinRange(ledger, monthRange(month)),
+            index,
+            query.scope,
+          ),
+        })),
         expenseChange: percentageChange(totals.expenses, prior.expenses),
         categories: [...totalsByCategory(entries, index, query.scope)].map(
           ([id, value]) => ({ id, ...value }),
         ),
         priorCategories: [
-          ...totalsByCategory(
-            withinRange(data.transactions, previous),
-            index,
-            query.scope,
-          ),
+          ...totalsByCategory(priorEntries, index, query.scope),
         ].map(([id, value]) => ({ id, ...value })),
-        daily: days.map((date) => ({
-          date,
-          ...summarizeLedger(
-            entries.filter((row) => row.date === date),
-            index,
-            query.scope,
-          ),
-        })),
-        accounts: data.accounts.map((account) => ({
-          id: account.id,
-          count: entries.filter((row) => affectsAccount(row, account.id))
-            .length,
+        daily: [...grouped]
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([date, rows]) => ({
+            date,
+            ...summarizeLedger(rows, index, query.scope),
+            spendingRows: rows.filter(
+              (row) =>
+                expenseAmount(row) !== 0 &&
+                matchesScope(row, index, query.scope),
+            ).length,
+            hasExpense: rows.some(
+              (row) =>
+                row.type === "expense" && matchesScope(row, index, query.scope),
+            ),
+          })),
+        accounts: accounts.map(({ id }) => ({
+          id,
+          count: movementCount.get(id) ?? 0,
         })),
       };
-    }),
+    },
     Object.keys(rangeQuery.shape),
   );
   return router;

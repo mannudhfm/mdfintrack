@@ -51,7 +51,7 @@ export function writeBackup(
 }
 export function readBackup(raw: string) {
   if (new TextEncoder().encode(raw).byteLength > MAX_BACKUP_BYTES)
-    throw Error("Choose a backup under 10 MB.");
+    throw Error("Choose a backup up to 10 MiB.");
   let value: unknown;
   try {
     value = JSON.parse(raw.replace(/^\uFEFF/, ""));

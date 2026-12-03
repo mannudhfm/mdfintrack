@@ -210,6 +210,59 @@ function changeLabel(current: number, previous: number, comparable: boolean) {
   return (percent > 0 ? "+" : "") + percent.toFixed(1) + "%";
 }
 
+function DayEntries({
+  date,
+  scope,
+  select,
+}: {
+  date: string;
+  scope: ExpenseScope;
+  select: (row: Transaction, related: Transaction[]) => void;
+}) {
+  const [page, setPage] = useState(1);
+  const query = financeApi.useTransactionsQuery({
+    from: date,
+    to: date,
+    scope,
+    spending: "true",
+    page,
+    pageSize: 25,
+  });
+  const data = query.currentData?.data;
+  if (query.isError)
+    return (
+      <p role="alert">
+        {apiError(query.error).message}{" "}
+        <Button onClick={() => void query.refetch()}>Retry day</Button>
+      </p>
+    );
+  if (!data) return <p role="status">Loading daily transactions…</p>;
+  return (
+    <>
+      <TransactionList
+        rows={data.items}
+        onSelect={(row) => select(row, data.related)}
+      />
+      {data.pagination.totalPages > 1 && (
+        <div className="finance-actions">
+          <Button disabled={page <= 1} onClick={() => setPage(page - 1)}>
+            Previous page
+          </Button>
+          <span>
+            Page {page} of {data.pagination.totalPages}
+          </span>
+          <Button
+            disabled={page >= data.pagination.totalPages}
+            onClick={() => setPage(page + 1)}
+          >
+            Next page
+          </Button>
+        </div>
+      )}
+    </>
+  );
+}
+
 export function MonthlyExpensesPage() {
   const data = useAppSelector((state) => state.financial.data);
   const month = useAppSelector((state) => state.workspace.month);
@@ -219,6 +272,11 @@ export function MonthlyExpensesPage() {
   const [scope, setScope] = useState<ExpenseScope>("all");
   const [add, setAdd] = useState(false);
   const [detail, setDetail] = useState<string>();
+  const [remoteDetail, setRemoteDetail] = useState<{
+    row: Transaction;
+    related: Transaction[];
+  }>();
+  const [expanded, setExpanded] = useState<string>();
   const valid =
     !custom ||
     (dateSchema.safeParse(dates.from).success &&
@@ -241,11 +299,13 @@ export function MonthlyExpensesPage() {
   const ledger = data.transactions;
   const index = indexById(ledger);
   const entries = valid ? withinRange(ledger, range) : [];
-  const contributions = contributionIncome(entries);
+  const contributions = official?.contributions ?? contributionIncome(entries);
   const prior = valid ? withinRange(ledger, priorRange) : [];
-  const full = summarizeLedger(entries, index);
+  const full = official?.full ?? summarizeLedger(entries, index);
   const summary = official?.totals ?? summarizeLedger(entries, index, scope);
   const before = official?.prior ?? summarizeLedger(prior, index, scope);
+  const priorCount = official?.priorCount ?? prior.length;
+  const entryCount = official?.entryCount ?? entries.length;
   const categories = official
     ? new Map(official.categories.map((row) => [row.id, row]))
     : totalsByCategory(entries, index, scope);
@@ -283,22 +343,33 @@ export function MonthlyExpensesPage() {
       essential += expenseAmount(row);
     else discretionary += expenseAmount(row);
   }
-  const datesWithSpending = [...daily.keys()].sort();
+  const serverDays = new Map(
+    official?.daily
+      .filter((day) => day.spendingRows > 0)
+      .map((day) => [day.date, day]),
+  );
+  const datesWithSpending = [
+    ...(official ? serverDays.keys() : daily.keys()),
+  ].sort();
   const days = valid ? rangeDays(range) : 0;
   const chartDates =
-    days <= 62 && days > 0 && spending.length
+    days <= 62 && days > 0 && datesWithSpending.length
       ? Array.from({ length: days }, (_, i) =>
           dateOnly(addDays(parseISO(range.from), i)),
         )
       : datesWithSpending;
-  const highest = [...spending]
-    .filter((row) => row.type === "expense")
-    .sort((a, b) => b.amountInPaise - a.amountInPaise)[0];
+  const highest =
+    official?.largest ??
+    [...spending]
+      .filter((row) => row.type === "expense")
+      .sort((a, b) => b.amountInPaise - a.amountInPaise)[0];
   const highestCategory = byCategory.find(({ amount }) => amount > 0);
   const average = days ? Math.round(summary.expenses / days) : 0;
-  const expenseDays = new Set(
-    spending.filter((row) => row.type === "expense").map(({ date }) => date),
-  ).size;
+  const expenseDays =
+    official?.daily.filter((day) => day.hasExpense).length ??
+    new Set(
+      spending.filter((row) => row.type === "expense").map(({ date }) => date),
+    ).size;
   const comparison = [
     { label: "Income", current: summary.income, previous: before.income },
     { label: "Expenses", current: summary.expenses, previous: before.expenses },
@@ -306,14 +377,12 @@ export function MonthlyExpensesPage() {
   ];
   const history = Array.from({ length: 6 }, (_, i) => {
     const period = offsetPeriod(anchor, i - 5);
-    const sums = summarizeLedger(
-      withinRange(ledger, monthRange(period)),
-      index,
-      scope,
-    );
+    const sums =
+      official?.history[i] ??
+      summarizeLedger(withinRange(ledger, monthRange(period)), index, scope);
     return { month: period, label: monthLabel(period, "MMM"), ...sums };
   });
-  const opened = detail ? index.get(detail) : undefined;
+  const opened = remoteDetail?.row ?? (detail ? index.get(detail) : undefined);
   const nextMonth = offsetPeriod(month, 1);
   function navigateMonth(next: string) {
     dispatch(selectMonth(next));
@@ -426,7 +495,7 @@ export function MonthlyExpensesPage() {
             Choose valid dates with the start on or before the end.
           </p>
         </div>
-      ) : (
+      ) : authenticated && !official ? null : (
         <>
           <p className="empty-text" aria-live="polite">
             {custom
@@ -477,7 +546,7 @@ export function MonthlyExpensesPage() {
                 <div key={label}>
                   <dt>{label}</dt>
                   <dd>
-                    {changeLabel(current, previous, prior.length > 0)}
+                    {changeLabel(current, previous, priorCount > 0)}
                     <small>
                       {inr(current)} vs {inr(previous)}
                     </small>
@@ -486,7 +555,7 @@ export function MonthlyExpensesPage() {
               ))}
             </dl>
           </section>
-          {!entries.length && (
+          {!entryCount && (!authenticated || official) && (
             <div className="panel">
               <EmptyState
                 title="No transactions in this period"
@@ -506,7 +575,10 @@ export function MonthlyExpensesPage() {
               }
               data={chartDates.map((date) => ({
                 label: format(parseISO(date), "dd MMM"),
-                amount: daily.get(date)?.amount ?? 0,
+                amount:
+                  serverDays.get(date)?.expenses ??
+                  daily.get(date)?.amount ??
+                  0,
               }))}
               line
             />
@@ -546,12 +618,12 @@ export function MonthlyExpensesPage() {
               data={[
                 {
                   label: "Essential",
-                  amount: essential,
+                  amount: official?.essential ?? essential,
                   color: "var(--chart-income)",
                 },
                 {
                   label: "Non-essential",
-                  amount: discretionary,
+                  amount: official?.discretionary ?? discretionary,
                   color: "var(--chart-expense)",
                 },
               ]}
@@ -618,7 +690,7 @@ export function MonthlyExpensesPage() {
                           {changeLabel(
                             category.amount,
                             category.previous,
-                            prior.length > 0,
+                            priorCount > 0,
                           )}
                         </strong>
                         <small>Prior {inr(category.previous)}</small>
@@ -645,20 +717,56 @@ export function MonthlyExpensesPage() {
                 .slice()
                 .reverse()
                 .map((date) => {
-                  const day = daily.get(date)!;
+                  const day = daily.get(date);
+                  const serverDay = serverDays.get(date);
                   return (
-                    <details className="finance-day" key={date}>
+                    <details
+                      className="finance-day"
+                      key={date}
+                      open={authenticated ? expanded === date : undefined}
+                      onToggle={
+                        authenticated
+                          ? (event) => {
+                              const opened = event.currentTarget.open;
+                              setExpanded((current) =>
+                                opened
+                                  ? date
+                                  : current === date
+                                    ? undefined
+                                    : current,
+                              );
+                            }
+                          : undefined
+                      }
+                    >
                       <summary>
                         <span>
                           {dayLabel(date)}{" "}
-                          <small>· {day.rows.length} transactions</small>
+                          <small>
+                            · {serverDay?.spendingRows ?? day?.rows.length ?? 0}{" "}
+                            transactions
+                          </small>
                         </span>
-                        <strong>{inr(day.amount)}</strong>
+                        <strong>
+                          {inr(serverDay?.expenses ?? day?.amount ?? 0)}
+                        </strong>
                       </summary>
-                      <TransactionList
-                        rows={day.rows}
-                        onSelect={(row) => setDetail(row.id)}
-                      />
+                      {authenticated ? (
+                        expanded === date && (
+                          <DayEntries
+                            date={date}
+                            scope={scope}
+                            select={(row, related) =>
+                              setRemoteDetail({ row, related })
+                            }
+                          />
+                        )
+                      ) : (
+                        <TransactionList
+                          rows={day?.rows ?? []}
+                          onSelect={(row) => setDetail(row.id)}
+                        />
+                      )}
                     </details>
                   );
                 })
@@ -704,7 +812,7 @@ export function MonthlyExpensesPage() {
                   {changeLabel(
                     summary.expenses,
                     before.expenses,
-                    prior.length > 0,
+                    priorCount > 0,
                   )}
                 </dd>
               </div>
@@ -713,7 +821,14 @@ export function MonthlyExpensesPage() {
         </>
       )}
       {opened && (
-        <TransactionDetails row={opened} onClose={() => setDetail(undefined)} />
+        <TransactionDetails
+          row={opened}
+          related={remoteDetail?.related}
+          onClose={() => {
+            setDetail(undefined);
+            setRemoteDetail(undefined);
+          }}
+        />
       )}
       {add && (
         <Suspense fallback={<p role="status">Loading transaction form…</p>}>

@@ -27,6 +27,7 @@ import { Button } from "@/components/ui/button";
 import { writePreference } from "@/features/theme/preferences";
 import { useTheme } from "@/features/theme/use-theme";
 import { workspaceApi } from "@/app/api";
+import { financeApi } from "@/app/finance-api";
 import { dismissNotice } from "@/features/financial/state";
 import { dateOnly } from "@/features/financial/calculations";
 import { getReminders } from "@/features/planning/reminders";
@@ -117,10 +118,14 @@ export function AppShell({ offline = false }: { offline?: boolean }) {
   const month = useAppSelector((state) => state.workspace.month);
   const data = useAppSelector((state) => state.financial.data);
   const today = dateOnly(new Date());
-  const reminders = useMemo(
-    () => getReminders(data, today, month),
-    [data, today, month],
+  const reminderQuery = financeApi.useRemindersQuery(month, { skip: demo });
+  const localReminders = useMemo(
+    () => (demo ? getReminders(data, today, month) : []),
+    [data, demo, today, month],
   );
+  const reminders = demo
+    ? localReminders
+    : (reminderQuery.currentData?.data ?? []);
   const notice = useAppSelector((state) => state.financial.notice);
   const storageIssue = useAppSelector((state) => state.financial.storageIssue);
   const dispatch = useAppDispatch();

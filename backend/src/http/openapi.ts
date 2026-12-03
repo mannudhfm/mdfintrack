@@ -25,6 +25,7 @@ export function apiDocs() {
       status?: number;
       query?: string[];
       contentType?: string;
+      binaryUpload?: boolean;
     } = {},
   ) {
     const parameters = [...path.matchAll(/\{([^}]+)\}/g)].map(([, name]) => ({
@@ -37,7 +38,7 @@ export function apiDocs() {
       parameters.push({
         name,
         in: "query",
-        required: false,
+        required: Boolean(options.binaryUpload),
         schema: { type: "string" },
       });
     for (const [enabled, name] of [
@@ -57,21 +58,32 @@ export function apiDocs() {
       summary: description,
       ...(options.private ? { security: [{ session: [] }] } : {}),
       ...(parameters.length ? { parameters } : {}),
-      ...(options.body
+      ...(options.binaryUpload
         ? {
             requestBody: {
               required: true,
               content: {
-                "application/json": {
-                  schema: z.toJSONSchema(options.body, {
-                    io: "input",
-                    unrepresentable: "any",
-                  }),
+                "application/octet-stream": {
+                  schema: { type: "string", format: "binary" },
                 },
               },
             },
           }
-        : {}),
+        : options.body
+          ? {
+              requestBody: {
+                required: true,
+                content: {
+                  "application/json": {
+                    schema: z.toJSONSchema(options.body, {
+                      io: "input",
+                      unrepresentable: "any",
+                    }),
+                  },
+                },
+              },
+            }
+          : {}),
       responses: {
         [options.status ?? 200]: {
           description: "Successful operation",
@@ -91,6 +103,14 @@ export function apiDocs() {
         "404": { description: "Workspace resource unavailable" },
         "409": { description: "Conflicting operation or idempotency key" },
         "412": { description: "Stale resource version" },
+        ...(options.binaryUpload
+          ? {
+              "413": { description: "Statement exceeds the upload limit" },
+              "415": {
+                description: "Unsupported content type or content encoding",
+              },
+            }
+          : {}),
         "422": { description: "Validation or financial rule failure" },
         ...(options.idempotent
           ? { "428": { description: "If-Match required" } }

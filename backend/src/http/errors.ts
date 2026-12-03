@@ -59,36 +59,42 @@ export function errorHandler(logger: Logger): ErrorRequestHandler {
         ? error
         : details?.type === "entity.too.large"
           ? new ApiError(413, "TOO_LARGE", "Request body is too large.")
-          : details?.type === "entity.parse.failed"
+          : details?.type === "encoding.unsupported"
             ? new ApiError(
-                400,
-                "INVALID_JSON",
-                "Request body must contain valid JSON.",
+                415,
+                "UNSUPPORTED_ENCODING",
+                "The request content encoding is unsupported.",
               )
-            : dbCode === "57014"
+            : details?.type === "entity.parse.failed"
               ? new ApiError(
-                  503,
-                  "QUERY_TIMEOUT",
-                  "The database operation timed out. Try again.",
+                  400,
+                  "INVALID_JSON",
+                  "Request body must contain valid JSON.",
                 )
-              : dbCode &&
-                  [
-                    "P2002",
-                    "P2003",
-                    "P2034",
-                    "23503",
-                    "23505",
-                    "23514",
-                    "55P03",
-                    "40001",
-                    "40P01",
-                  ].includes(dbCode)
-                ? conflict("The operation conflicts with current records.")
-                : new ApiError(
-                    500,
-                    "INTERNAL_ERROR",
-                    "Unexpected server error.",
-                  );
+              : dbCode === "57014"
+                ? new ApiError(
+                    503,
+                    "QUERY_TIMEOUT",
+                    "The database operation timed out. Try again.",
+                  )
+                : dbCode &&
+                    [
+                      "P2002",
+                      "P2003",
+                      "P2034",
+                      "23503",
+                      "23505",
+                      "23514",
+                      "55P03",
+                      "40001",
+                      "40P01",
+                    ].includes(dbCode)
+                  ? conflict("The operation conflicts with current records.")
+                  : new ApiError(
+                      500,
+                      "INTERNAL_ERROR",
+                      "Unexpected server error.",
+                    );
     if (known.status >= 500)
       logger.error({ requestId: requestId(res) }, "Unhandled request error");
     res.status(known.status).json({

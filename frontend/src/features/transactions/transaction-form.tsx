@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useForm, useWatch, type FieldError } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { nanoid } from "@reduxjs/toolkit";
@@ -29,6 +29,7 @@ import {
 } from "@/features/financial/model";
 import { dayLabel, inr } from "@/utils/format";
 import { acceptsNewEventEntries } from "@/features/financial/event-calculations";
+import { AccountForm } from "@/features/accounts/account-form";
 
 export type TransactionFormRequest = {
   mode: "new" | "edit" | "duplicate";
@@ -91,6 +92,7 @@ const formSchema = z
       fail("originalTransactionId", "Choose the original expense.");
   });
 type FormValues = z.input<typeof formSchema>;
+type AccountField = "accountId" | "destinationAccountId";
 
 function Field({
   name,
@@ -127,7 +129,7 @@ export default function TransactionForm({
 }) {
   const data = useAppSelector((state) => state.financial.data);
   const month = useAppSelector((state) => state.workspace.month);
-  const run = useFinancialCommand(true);
+  const run = useFinancialCommand();
   const current = request.row;
   const editing = request.mode === "edit";
   const oldExpense =
@@ -212,6 +214,7 @@ export default function TransactionForm({
     handleSubmit,
     control,
     setValue,
+    setFocus,
     reset,
     clearErrors,
     getValues,
@@ -225,6 +228,30 @@ export default function TransactionForm({
   const [issue, setIssue] = useState("");
   const workspace = useWorkspaceData();
   const openingRevision = useRef(workspace?.revision);
+  const [accountSetup, setAccountSetup] = useState<AccountField>();
+  const addAccountButton = useRef<HTMLButtonElement>(null);
+  const accountSetupTrigger = useRef<HTMLElement | null>(null);
+  const returnToAccount = useRef<{ field: AccountField; id?: string }>(
+    undefined,
+  );
+  useLayoutEffect(() => {
+    const target = returnToAccount.current;
+    if (accountSetup || !target) return;
+    if (target.id && !data.accounts.some(({ id }) => id === target.id)) return;
+    returnToAccount.current = undefined;
+    if (target.id) {
+      setValue(target.field, target.id, { shouldDirty: true });
+      clearErrors(target.field);
+    } else {
+      const trigger = accountSetupTrigger.current;
+      const button = trigger?.isConnected ? trigger : addAccountButton.current;
+      if (button) {
+        button.focus();
+        return;
+      }
+    }
+    setFocus(target.field);
+  }, [accountSetup, data.accounts, clearErrors, setFocus, setValue]);
   const [originalSearch, setOriginalSearch] = useState("");
   const [originalPage, setOriginalPage] = useState(1);
   const originalList = financeApi.useTransactionsQuery(
@@ -272,6 +299,15 @@ export default function TransactionForm({
           (current?.type === "transfer" &&
             item.id === current.destinationAccountId))),
   );
+  const needsAccount = accounts.length === 0;
+  const needsDestination = values.type === "transfer" && accounts.length === 1;
+  const accountSetupRequired = needsAccount || needsDestination;
+  const accountLabel =
+    values.type === "transfer"
+      ? "Source account"
+      : values.type === "income" || values.type === "refund"
+        ? "Receiving account"
+        : "Account";
   const refunds =
     values.type === "refund"
       ? refundLedger
@@ -313,6 +349,23 @@ export default function TransactionForm({
     if (isSubmitting) return;
     if (isDirty) setDiscard(true);
     else onClose();
+  }
+  function closeAccount() {
+    if (!accountSetup) return;
+    returnToAccount.current = { field: accountSetup };
+    setAccountSetup(undefined);
+  }
+
+  function openAccountSetup() {
+    accountSetupTrigger.current =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    setAccountSetup(
+      needsDestination && accounts[0]?.id === values.accountId
+        ? "destinationAccountId"
+        : "accountId",
+    );
   }
 
   async function save(next: FormValues) {
@@ -380,7 +433,9 @@ export default function TransactionForm({
     submitted.current = true;
     const saving = onCommit
       ? onCommit(row, openingRevision.current)
-      : run({ kind: "save-transaction", row }, editing);
+      : run({ kind: "save-transaction", row }, editing, {
+          revision: openingRevision.current,
+        });
     const error = saving instanceof Promise ? await saving : saving;
     if (error) {
       setIssue(error);
@@ -392,15 +447,31 @@ export default function TransactionForm({
   }
   return (
     <FinanceDialog
-      title={title}
+      title={accountSetup ? "Add account" : title}
       description={
-        workspace
-          ? "Record a workspace ledger entry in Indian rupees."
-          : "Record a demo ledger entry in Indian rupees."
+        accountSetup
+          ? "Set the opening balance and date. Your transaction draft stays open."
+          : workspace
+            ? "Record a workspace ledger entry in Indian rupees."
+            : "Record a demo ledger entry in Indian rupees."
       }
-      onClose={close}
+      onClose={accountSetup ? closeAccount : close}
     >
-      {discard ? (
+      {accountSetup && (
+        <AccountForm
+          focusName
+          openingDate={dateSchema.safeParse(values.date).data}
+          revision={openingRevision.current}
+          onClose={closeAccount}
+          onSaved={(id, revision) => {
+            openingRevision.current = revision;
+            returnToAccount.current = { field: accountSetup, id };
+            setIssue("");
+            setAccountSetup(undefined);
+          }}
+        />
+      )}
+      {discard && (
         <div className="finance-form">
           <p role="alert">Discard your unsaved transaction changes?</p>
           <div className="dialog-actions">
@@ -410,8 +481,20 @@ export default function TransactionForm({
             </Button>
           </div>
         </div>
-      ) : (
-        <form className="finance-form" onSubmit={handleSubmit(save)} noValidate>
+      )}
+      <div hidden={Boolean(accountSetup) || discard}>
+        <form
+          className="finance-form"
+          onSubmit={
+            accountSetupRequired
+              ? (event) => {
+                  event.preventDefault();
+                  openAccountSetup();
+                }
+              : handleSubmit(save)
+          }
+          noValidate
+        >
           <div
             className="segments transaction-type-options"
             role="group"
@@ -432,6 +515,13 @@ export default function TransactionForm({
               </button>
             ))}
           </div>
+          {accountSetupRequired && (
+            <p className="empty-text" role="status">
+              {needsAccount
+                ? "Add the account used for this transaction, such as a bank account or cash. Your draft will stay open."
+                : "A transfer needs two accounts. Add a second account to continue."}
+            </p>
+          )}
           <div className="finance-fields">
             <Field name="Amount in rupees" error={errors.amount}>
               <input
@@ -462,6 +552,11 @@ export default function TransactionForm({
                 </label>
                 {originalList.isFetching && (
                   <small role="status">Finding expenses…</small>
+                )}
+                {originalList.isError && (
+                  <Button onClick={() => void originalList.refetch()}>
+                    Retry loading expenses
+                  </Button>
                 )}
                 <div className="finance-inline">
                   <Button
@@ -534,56 +629,65 @@ export default function TransactionForm({
                 {...register("merchant")}
               />
             </Field>
-            <Field
-              name={
-                values.type === "transfer"
-                  ? "Source account"
-                  : values.type === "income" || values.type === "refund"
-                    ? "Receiving account"
-                    : "Account"
-              }
-              error={errors.accountId}
-            >
-              <select
-                aria-invalid={Boolean(errors.accountId)}
-                {...register("accountId")}
-              >
-                <option value="">Choose an account</option>
-                {accounts.map(({ id, name, archived }) => (
-                  <option key={id} value={id}>
-                    {name}
-                    {archived ? " (archived)" : ""}
-                  </option>
-                ))}
-              </select>
-            </Field>
-            {values.type === "transfer" && (
-              <Field
-                name="Destination account"
-                error={errors.destinationAccountId}
-              >
+            {needsAccount ? (
+              <div className="finance-form">
+                <span>{accountLabel}</span>
+                <Button ref={addAccountButton} onClick={openAccountSetup}>
+                  Add account
+                </Button>
+              </div>
+            ) : (
+              <Field name={accountLabel} error={errors.accountId}>
                 <select
-                  aria-invalid={Boolean(errors.destinationAccountId)}
-                  {...register("destinationAccountId")}
+                  aria-invalid={Boolean(errors.accountId)}
+                  {...register("accountId")}
                 >
                   <option value="">Choose an account</option>
-                  {accounts
-                    .filter(
-                      ({ id, archived }) =>
-                        id !== values.accountId &&
-                        (!archived ||
-                          (editing &&
-                            current?.type === "transfer" &&
-                            id === current.destinationAccountId)),
-                    )
-                    .map(({ id, name }) => (
-                      <option key={id} value={id}>
-                        {name}
-                      </option>
-                    ))}
+                  {accounts.map(({ id, name, archived }) => (
+                    <option key={id} value={id}>
+                      {name}
+                      {archived ? " (archived)" : ""}
+                    </option>
+                  ))}
                 </select>
               </Field>
             )}
+            {values.type === "transfer" &&
+              !needsAccount &&
+              (needsDestination ? (
+                <div className="finance-form">
+                  <span>Destination account</span>
+                  <Button ref={addAccountButton} onClick={openAccountSetup}>
+                    Add account
+                  </Button>
+                </div>
+              ) : (
+                <Field
+                  name="Destination account"
+                  error={errors.destinationAccountId}
+                >
+                  <select
+                    aria-invalid={Boolean(errors.destinationAccountId)}
+                    {...register("destinationAccountId")}
+                  >
+                    <option value="">Choose an account</option>
+                    {accounts
+                      .filter(
+                        ({ id, archived }) =>
+                          id !== values.accountId &&
+                          (!archived ||
+                            (editing &&
+                              current?.type === "transfer" &&
+                              id === current.destinationAccountId)),
+                      )
+                      .map(({ id, name }) => (
+                        <option key={id} value={id}>
+                          {name}
+                        </option>
+                      ))}
+                  </select>
+                </Field>
+              ))}
             <Field name="Payment method">
               <select {...register("paymentMethod")}>
                 {paymentMethods.map((item) => (
@@ -690,6 +794,18 @@ export default function TransactionForm({
               </>
             )}
           </div>
+          {values.type === "refund" &&
+            !refunds.length &&
+            !originalList.isFetching &&
+            !originalList.isError && (
+              <p className="empty-text">
+                A refund needs an original expense with an amount remaining to
+                refund.
+                {originalSearch
+                  ? " Try a different search."
+                  : " Record the expense first if it is missing."}
+              </p>
+            )}
           {original && (
             <p className="empty-text">
               The refund uses the original expense category and posts on the
@@ -720,13 +836,15 @@ export default function TransactionForm({
             <Button variant="primary" type="submit" disabled={isSubmitting}>
               {isSubmitting
                 ? "Saving…"
-                : editing
-                  ? "Save changes"
-                  : "Add transaction"}
+                : accountSetupRequired
+                  ? "Add account to continue"
+                  : editing
+                    ? "Save changes"
+                    : "Add transaction"}
             </Button>
           </div>
         </form>
-      )}
+      </div>
     </FinanceDialog>
   );
 }

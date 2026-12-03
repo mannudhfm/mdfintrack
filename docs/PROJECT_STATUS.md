@@ -1,5 +1,27 @@
 # Project status
 
+## Transaction account setup
+
+- Empty signed-in workspaces now offer account creation in the transaction dialog. The draft stays open, the opening date defaults to its chosen posting date, and the new account is selected after the ledger confirms the save. A transfer with one account offers the same setup for its second account. Refunds explain when an original expense is needed.
+- When an account is required, the account field offers **Add account** and the primary action changes to **Add account to continue**. Either action opens setup. The primary action returns to **Add transaction** after the required accounts are available, and missing refund details get form validation messages. The production build and Chromium preview suite verified both setup actions, draft preservation, and posting all four transaction types.
+- The isolated Chromium case verified first-account onboarding at 320 px, draft and keyboard focus preservation, and successful expense, income, transfer, and linked refund postings. The full Vite browser suite, all 62 frontend tests, and the production build passed. [Signed-in walkthrough](FULL_STACK.md#manual-walkthrough)
+
+## Development server regression fix
+
+- The reported Add Transaction crash referenced an outdated Vite React DOM bundle. The development server now pre-bundles the renderer and form dependencies together, resolves one copy of React and React DOM, and revalidates development modules. A route error screen can reload the current page after a failed module load.
+- Chromium passed the cold Vite browser suite, including Add Transaction from Dashboard, All Transactions, and Monthly Expenses, in-tab navigation in demo and signed-in workspaces, and the 18-route layout check in both themes. The live local server also opened Add Transaction and recovered an interrupted route load. [Local development](LOCAL_DEVELOPMENT.md)
+- The production frontend build and Chromium preview suite also passed. Both browser modes completed CSV and XLSX import workflows, ledger changes, backup restore, and the isolated API reconnection check. All 62 frontend tests passed. ESLint, strict TypeScript, and formatting checks passed for the affected packages.
+
+## Phase 6A–6C progress
+
+- Phase 6A replaced full-ledger startup reads on dashboard, accounts, monthly expenses, transactions, and settings. The four-size local benchmark lowered monthly reporting p50 at 100,000 postings from 11,205 to 1,803 ms. The focused round trip matched 10,000 original, migrated, and restored posting records from a 3,679,558-byte JSON file. Larger synthetic workspaces use the documented PostgreSQL recovery path. [Performance](PERFORMANCE.md) · [Recovery](RECOVERY.md)
+- Phase 6B implemented the private upload registry, worker bounds, and session- and revision-bound drafts. It uses the existing ledger lock and import receipts. The parser and compiled worker recognize CSV and XLSX contents in memory. The existing single-origin configuration remains in use.
+- Phase 6C added real statement mapping, normalization, reconciliation, and review alongside the synthetic workflow. Chromium confirmed CSV posting and undo after merchant rule creation and a preview refresh. It also verified XLSX sheet selection, manual mapping, cached formula rejection, and draft discard. [Statement import](STATEMENT_IMPORT.md)
+- Frontend and backend strict TypeScript, ESLint, Prettier, and production builds passed. Full and runtime-only dependency audits reported zero findings. Compiled liveness, readiness, Swagger, and the 100-operation OpenAPI document returned HTTP 200. Signed-out projection returned HTTP 401. Both PostgreSQL databases are healthy and migration status is current. The ignored local backend environment uses the exact Vite origin `http://127.0.0.1:5173`.
+- All 115 automated tests passed, including 62 frontend tests, 17 backend unit tests, and 36 isolated PostgreSQL integration tests. New tests cover bounded parsing, dated balance anchors, repeat and overlapping statements, stale and cross-session reviews, atomic confirmation, replay, undo, and old-expense refund attribution in scoped reports.
+- Chromium 158, Firefox 159, and WebKit 27.2 passed the browser acceptance suite, including both real file workflows, 320 px CSV mapping, and 18 routes at six widths in both themes. Chromium also passed PWA installability and the automated accessibility checks. Safari on Apple hardware and physical-device coverage remain pending.
+- Phase 6A–6C is complete at the approval checkpoint. The 10 MiB workspace JSON restore limit, in-process draft lifetime, remaining full-projection routes, and bank-specific fixture requirements are documented. [Implementation plan](IMPLEMENTATION_PLAN.md#phase-6a6c) · [Production readiness](PRODUCTION_READINESS.md)
+
 ## Phase 5 progress
 
 - Phase 5H verified the original 96 tests before changes. The frontend test toolchain now uses Vitest 4.1.12, and both full and runtime dependency audits are clean. The production migration configuration requires distinct runtime and migration roles.
@@ -8,7 +30,7 @@
 - The performance sweep measured 1,000 through 100,000 postings. At 100,000 postings, the full projection was 36.9 MB and monthly reporting took 11.2 seconds locally. Backups at 50,000 and 100,000 postings exceeded the browser restore limit. [Performance results](PERFORMANCE.md)
 - Chromium 158, Firefox 159, and WebKit 27.2 passed the full browser suite. Each checked 18 routes and two dialogs in both themes at 320, 375, 768, 1024, 1440, and 1920 pixels. Cross-tab sign-out, session expiry, offline isolation, and reconnection passed. Chromium also passed installability and axe-core WCAG 2.0 and 2.1 A and AA rules for these screens and dialogs. Safari on Apple hardware and physical-device testing remain pending.
 - Both packages passed ESLint, strict TypeScript, Prettier, and production builds. Development and test migration status checks passed, and the production configuration rejected a shared runtime and migration role. Two existing Zod build warnings remain.
-- Phase 5H is complete at the approval checkpoint. Production rollout remains gated by the documented workload and operating limits. Phase 6 requires explicit approval. [Production checklist](PRODUCTION_READINESS.md) · [Proposed Phase 6](IMPLEMENTATION_PLAN.md#proposed-phase-6)
+- Phase 5H closed at its approval checkpoint. Production rollout remains gated by the documented workload and operating limits. [Production checklist](PRODUCTION_READINESS.md) · [Phase 6A–6C](IMPLEMENTATION_PLAN.md#phase-6a6c)
 
 - Phase 5F connects the signed-in app through the same-origin API and keeps the existing browser repository under explicit demo routes. Chromium verified registration, an empty workspace, persistence across sessions, stale edit rejection, and replay after a lost response.
 - Phase 5G adds signed-in workspace export, browser migration, and password-confirmed restore. The guarded PostgreSQL suite covered complete and intentionally empty imports, replay, stale fingerprints, recent authentication, and invalid ownership metadata. Chromium verified migration of the November benchmark and preservation of the browser copy. See [full-stack verification](FULL_STACK.md).

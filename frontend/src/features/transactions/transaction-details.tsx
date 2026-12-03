@@ -22,6 +22,7 @@ export function TransactionDetails({
   onDelete,
   onRefund,
   onDetach,
+  related,
 }: {
   row: Transaction;
   onClose: () => void;
@@ -29,10 +30,13 @@ export function TransactionDetails({
   onDelete?: () => void;
   onRefund?: () => void;
   onDetach?: () => void;
+  related?: readonly Transaction[];
 }) {
   const { transactions, accounts, categories, events, vendors, contributions } =
     useAppSelector((state) => state.financial.data);
-  const index = indexById(transactions);
+  const index = indexById(
+    related ? [...transactions, ...related] : transactions,
+  );
   const expense = originalExpense(row, index);
   const group = transactionCategory(row, index);
   const category = categories.find(({ id }) => id === group?.categoryId);
@@ -58,7 +62,11 @@ export function TransactionDetails({
         demo: "Demo seed",
         manual: "Manual entry",
         statement: "Statement",
-        statement_import: "Demo statement import",
+        statement_import: row.statement?.statementKey.startsWith("csv:")
+          ? "CSV statement import"
+          : row.statement?.statementKey.startsWith("xlsx:")
+            ? "XLSX statement import"
+            : "Demo statement import",
       }[row.source],
     ],
     ["Category", category?.name ?? "—"],

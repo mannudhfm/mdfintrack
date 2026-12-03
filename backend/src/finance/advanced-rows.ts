@@ -262,6 +262,7 @@ export async function advancedRows(
   tx: Tx,
   workspace: string,
   transactions: Row[],
+  includeReceipts = true,
 ) {
   const all = await Promise.all(
     [
@@ -281,7 +282,11 @@ export async function advancedRows(
       loan,
       payment,
       leg,
-    ].map((spec) => rows(tx, workspace, spec)),
+    ].map((spec) =>
+      spec === receipt && !includeReceipts
+        ? Promise.resolve([])
+        : rows(tx, workspace, spec),
+    ),
   );
   const [
     events,

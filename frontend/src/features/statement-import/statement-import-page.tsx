@@ -49,7 +49,9 @@ function ImportHistory() {
       <div className="panel-header">
         <div>
           <h2>Import history</h2>
-          <p>Review confirmed demo batches and reverse eligible imports.</p>
+          <p>
+            Review confirmed statement batches and reverse eligible imports.
+          </p>
         </div>
       </div>
       <div className="finance-filter-fields">
@@ -143,7 +145,7 @@ function ImportHistory() {
       ) : (
         <EmptyState
           title="No matching imports"
-          description="Confirm a demo import or change the history filters."
+          description="Confirm a statement import or change the history filters."
         />
       )}
       {selected && (
@@ -251,7 +253,14 @@ export function StatementImportPage() {
       commit={(selection, saved) => {
         if (store.mode === "demo")
           return store.commitStatementImport(selection);
-        const { key, name, ...spec } = selection.context;
+        const {
+          key,
+          name,
+          previewId,
+          previewRevision,
+          acknowledgeIssues,
+          ...spec
+        } = selection.context;
         void key;
         void name;
         const rows = selection.rows
@@ -260,10 +269,10 @@ export function StatementImportPage() {
             rowId: row.rowId,
             selected: true,
             keepSeparate: row.keepSeparate,
-            date: row.date,
+            date: previewId ? undefined : row.date,
             merchant: row.merchant,
-            description: row.description,
-            amount: row.amount,
+            description: previewId ? undefined : row.description,
+            amount: previewId ? undefined : row.amount,
             type: row.type || undefined,
             categoryId: row.categoryId || undefined,
             subcategoryId: row.subcategoryId,
@@ -272,8 +281,18 @@ export function StatementImportPage() {
             originalId: row.originalId || undefined,
           }));
         return remote.save(
-          request("imports/confirm", "POST", { spec, rows }),
-          undefined,
+          request(
+            "imports/confirm",
+            "POST",
+            previewId
+              ? {
+                  previewId,
+                  acknowledgeIssues: Boolean(acknowledgeIssues),
+                  rows,
+                }
+              : { spec, rows },
+          ),
+          previewRevision,
           undefined,
           (receipt) => {
             if (receipt.id) saved?.(receipt.id);
