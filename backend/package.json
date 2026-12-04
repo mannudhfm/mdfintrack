@@ -5,7 +5,7 @@
   "type": "module",
   "packageManager": "npm@11.6.2",
   "engines": {
-    "node": "^22.12.0 || >=24.0.0"
+    "node": "^22.13.0 || >=24.0.0"
   },
   "scripts": {
     "dev": "tsx watch --env-file-if-exists=.env src/server.ts",
@@ -17,8 +17,12 @@
     "test": "vitest run tests/unit",
     "test:integration": "node --env-file-if-exists=.env node_modules/vitest/vitest.mjs run tests/integration",
     "test:browser": "node --env-file-if-exists=.env --import tsx tests/browser/acceptance.ts",
+    "test:browser:pdf": "node --env-file-if-exists=.env --import tsx tests/browser/pdf-only.ts",
     "test:restart": "node --env-file-if-exists=.env --import tsx tests/reliability/restart.ts",
     "benchmark:workspace": "node --env-file-if-exists=.env --import tsx tests/performance/workspace.ts",
+    "benchmark:pdf": "node --import tsx tests/performance/pdf-statements.ts",
+    "benchmark:categorization": "node --env-file-if-exists=.env --import tsx tests/performance/statement-categorization.ts",
+    "fixtures:pdf": "node --import tsx tests/support/write-pdf-statements.ts",
     "db:init": "node --env-file-if-exists=.env scripts/init-database.mjs",
     "db:generate": "prisma generate",
     "db:validate": "prisma validate",
@@ -34,17 +38,21 @@
     }
   },
   "dependencies": {
+    "@napi-rs/canvas": "1.0.13",
     "@prisma/adapter-pg": "7.10.1",
     "@prisma/client": "7.10.1",
+    "@tesseract.js-data/eng": "1.0.0",
     "argon2": "0.45.2",
     "csv-parse": "7.0.3",
     "date-fns": "4.4.0",
     "express": "5.3.0",
     "helmet": "8.3.0",
+    "pdfjs-dist": "6.5.438",
     "pg": "8.23.1",
     "pino": "10.4.0",
     "saxes": "6.0.0",
     "swagger-ui-express": "5.0.1",
+    "tesseract.js": "7.0.0",
     "yauzl": "3.4.0",
     "zod": "4.6.7"
   },
@@ -52,12 +60,14 @@
     "@eslint/js": "^9.39.0",
     "@types/express": "^5.0.0",
     "@types/node": "^22.0.0",
+    "@types/pdfkit": "0.17.7",
     "@types/pg": "^8.0.0",
     "@types/supertest": "^6.0.0",
     "@types/swagger-ui-express": "^4.1.0",
     "@types/yauzl": "3.4.0",
     "axe-core": "4.14.1",
     "eslint": "9.39.5",
+    "pdfkit": "0.21.0",
     "playwright-core": "1.65.1",
     "prettier": "3.10.1",
     "prisma": "7.10.1",

@@ -2,6 +2,10 @@
 
 Use one browser origin for the app and its API. For the local setup, start PostgreSQL, start Express with `AUTH_ORIGIN=http://127.0.0.1:5173`, then start Vite. Open `http://127.0.0.1:5173`. Vite forwards `/api` to the loopback backend and preserves the browser's Origin. [Local development](LOCAL_DEVELOPMENT.md)
 
+Signed-in PDF uploads run as process-local private jobs. The wizard polls the same origin for page progress and sends a supplied PDF password by a direct CSRF-protected request outside the Redux action stream. A ready job hands off to the existing statement review and atomic posting workflow. The service worker continues to bypass private API traffic. [PDF import API](API.md#binary-statement-uploads)
+
+The shared categorizer runs against the server-authorized snapshot for signed-in reviews and the fictional ledger in demo mode. The browser can change unconfirmed categorization choices. The server revalidates all selected rows and saves opted-in merchant preferences with the financial commit. [Categorization](CATEGORIZATION.md)
+
 ## Routes and data sources
 
 | Route                                                             | Purpose                                                                     |
@@ -9,7 +13,7 @@ Use one browser origin for the app and its API. For the local setup, start Postg
 | `/login`, `/register`                                             | Sign in, register a personal workspace, or enter the demo                   |
 | `/`                                                               | Signed-in dashboard                                                         |
 | `/transactions`, `/accounts`, `/categories`, `/monthly-expenses`  | Core ledger tools                                                           |
-| `/events`, `/events/:eventId`, `/import`                          | Event workspaces and signed-in CSV, XLSX, or synthetic statement import |
+| `/events`, `/events/:eventId`, `/import`                          | Event workspaces and signed-in CSV, XLSX, or synthetic statement import     |
 | `/budgets`, `/recurring`, `/goals`, `/loans/:loanId?`, `/reports` | Planning and reporting                                                      |
 | `/settings`, `/settings/security`                                 | Preferences, migration, backup and restore, password and session management |
 | `/demo` and its child routes                                      | Browser-local demo with its own ledger and reset control                    |
@@ -22,13 +26,13 @@ The route gate loads the current session and verifies that the workspace matches
 
 An authorized projection supplies accounts, categories, and relationships to presentation components. Dashboard, transactions, accounts, monthly expenses, and settings use the reference projection without ledger rows or import receipts. PostgreSQL provides filtered pages, counts, totals, and linked original expenses. Dashboard, account positions and history, and monthly totals use dedicated queries. The expanded monthly day and refund picker retrieve posting pages on demand. Complex reporting and planning screens still request the full projection. [Performance measurements](PERFORMANCE.md)
 
-| Mutation                             | Views invalidated when affected                                                   |
-| ------------------------------------ | --------------------------------------------------------------------------------- |
+| Mutation                             | Views invalidated when affected                                                              |
+| ------------------------------------ | -------------------------------------------------------------------------------------------- |
 | Ledger and linked posting operations | Projection, ledger pages, accounts, dashboard, monthly expenses, reminders, budgets, reports |
-| Budgets                              | Projection, dashboard, budgets, reports                                           |
-| Preferences                          | Settings, projection, dashboard, budgets, reports                                 |
-| Merchant rules                       | Projection for future reviews                                                     |
-| Migration or restore                 | Projection and all ledger-derived views                                           |
+| Budgets                              | Projection, dashboard, budgets, reports                                                      |
+| Preferences                          | Settings, projection, dashboard, budgets, reports                                            |
+| Merchant rules                       | Projection for future reviews                                                                |
+| Migration or restore                 | Projection and all ledger-derived views                                                      |
 
 The HTTP-only cookie is the session authority. The service worker bypasses `/api`. The shell's precache contains static files. Private responses use `Cache-Control: no-store`, and private data is not saved to the browser ledger. Sign-out, expiry, or a session change aborts in-flight work and resets query state. Same-origin tabs receive a session-change signal without credentials. While offline, private mutations are blocked and the demo remains separately available.
 

@@ -2,6 +2,10 @@
 
 The [Prisma schema](../backend/prisma/schema.prisma) maps 29 PostgreSQL tables. The [SQL migration](../backend/prisma/migrations/20261127000100_financial_foundation/migration.sql) defines the authoritative data constraints, triggers, and indexes. Prisma fields that expose an inverse collection on a compound relationship still follow the narrower PostgreSQL uniqueness constraint.
 
+PDF import uses the existing statement batch, row metadata and idempotency receipt tables. The source key starts with `pdf:` and the row ID records the page, line and text or OCR method. The existing import confirmation and undo retain their workspace lock and financial constraints. Jobs, original files, passwords and unconfirmed previews live outside PostgreSQL. Phase 6D–6F requires no migration.
+
+Phase 6G uses the existing workspace-qualified merchant rule table. Remembering an explicit preference during import runs in the same locked financial mutation as the batch and postings. Historical matching reads compatible manual entries from the authorized workspace snapshot. Suggestions, normalized preview labels and optional provider metadata require no schema migration.
+
 The Phase 5B catalog check confirmed 29 application tables, 75 valid indexes, and six enabled application triggers in each database. Both applied migration checksums matched the SQL file. The five adjusted Prisma inverse relationships retain the following validated database constraints.
 
 | Relationship      | Workspace-qualified foreign key                                                                                                               | Source uniqueness                               |

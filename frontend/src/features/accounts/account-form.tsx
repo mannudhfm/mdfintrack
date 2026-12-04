@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { nanoid } from "@reduxjs/toolkit";
 import { useFinancialCommand } from "@/app/store";
 import { Button } from "@/components/ui/button";
@@ -34,8 +34,11 @@ export function AccountForm({
   const run = useFinancialCommand(true);
   const [id] = useState(() => current?.id ?? nanoid());
   const nameInput = useRef<HTMLInputElement>(null);
-  useLayoutEffect(() => {
-    if (focusName) nameInput.current?.focus();
+  useEffect(() => {
+    if (!focusName) return;
+    // Let the inline transaction panel finish hiding its focused trigger.
+    const frame = requestAnimationFrame(() => nameInput.current?.focus());
+    return () => cancelAnimationFrame(frame);
   }, [focusName]);
   const [type, setType] = useState<AccountType>(current?.type ?? "bank");
   const [error, setError] = useState("");

@@ -17,6 +17,10 @@ import {
 import { createServer, preview, type ProxyOptions } from "vite";
 import { createApiFixture, demoPassword } from "../support/api.js";
 import { workbook } from "../support/statements.js";
+import {
+  fictionalPdfPassword,
+  pdfStatement,
+} from "../support/pdf-statements.js";
 
 const web = "http://127.0.0.1:15173";
 const development = process.argv.includes("--dev");
@@ -52,6 +56,29 @@ let browser: Browser | undefined,
   developmentCache: string | undefined,
   server: ReturnType<typeof fixture.app.listen> | undefined;
 const report = (message: string) => console.log("Passed " + message);
+const apiDiagnostics = new WeakMap<Page, string[]>();
+function observeApi(page: Page) {
+  const entries: string[] = [];
+  apiDiagnostics.set(page, entries);
+  const record = (message: string) => {
+    entries.push(message);
+    if (entries.length > 12) entries.shift();
+  };
+  page.on("response", (response) => {
+    const path = new URL(response.url()).pathname;
+    if (path.startsWith("/api/v1/") && response.status() >= 500)
+      record(
+        response.request().method() + " " + path + " HTTP " + response.status(),
+      );
+  });
+  page.on("requestfailed", (request) => {
+    const path = new URL(request.url()).pathname;
+    if (path.startsWith("/api/v1/"))
+      record(
+        request.method() + " " + path + " " + request.failure()?.errorText,
+      );
+  });
+}
 const waitDashboard = (page: Page) =>
   page.getByRole("heading", { name: /Welcome back/ }).waitFor();
 async function waitRoute(page: Page, name: string | RegExp) {
@@ -67,7 +94,11 @@ async function waitRoute(page: Page, name: string | RegExp) {
         " at " +
         page.url() +
         ". Found " +
-        JSON.stringify(headings),
+        JSON.stringify(headings) +
+        ". Alerts " +
+        JSON.stringify(await page.getByRole("alert").allTextContents()) +
+        ". Recent API failures " +
+        JSON.stringify(apiDiagnostics.get(page) ?? []),
       { cause },
     );
   }
@@ -211,7 +242,12 @@ async function verifyFirstAccount(page: Page) {
   await page.waitForFunction(
     () => document.activeElement?.textContent === "Add account",
   );
-  await continueSetup.click();
+  await continueSetup.focus();
+  await page.keyboard.press("Enter");
+  await dialog.getByRole("heading", { name: "Add account" }).waitFor();
+  await page.waitForFunction(
+    () => document.activeElement?.getAttribute("name") === "name",
+  );
   await dialog.getByLabel("Account name").fill("Browser fixture bank");
   await dialog.getByLabel("Opening balance", { exact: true }).fill("10000");
   assert.equal(
@@ -747,14 +783,18 @@ async function verifyAdvancedWorkflows(page: Page) {
   report("server-reviewed synthetic statement import and undo");
 
   await button("Start another import").click();
-  await button("Upload CSV or XLSX").click();
+  await button("Upload PDF, CSV or XLSX").click();
   const input = page.getByLabel("Select statement file", { exact: true });
   await input.setInputFiles({
     name: "synthetic.pdf",
     mimeType: "application/pdf",
     buffer: Buffer.from("Fictional PDF"),
   });
-  await page.getByText(/Real PDF extraction is planned/).waitFor();
+  await button("Extract statement").click();
+  await page
+    .getByText("Choose a valid PDF statement.", { exact: true })
+    .waitFor();
+  await button("Back").click();
   await input.setInputFiles({
     name: "synthetic.csv",
     mimeType: "text/csv",
@@ -788,6 +828,11 @@ async function verifyAdvancedWorkflows(page: Page) {
     .getByLabel("Always categorize matching transactions this way")
     .check();
   await submit("Save correction");
+  const learned = async () =>
+    (await fetchData(page, "/merchant-rules")).data.find(
+      (rule: { match: string }) => rule.match === "synthetic browser shop",
+    );
+  assert.equal(await learned(), undefined);
   await button("Review confirmation").click();
   await button("Review statement again").click();
   await button("Validate mapped rows").click();
@@ -796,6 +841,7 @@ async function verifyAdvancedWorkflows(page: Page) {
   await button("Review confirmation").click();
   await button("Confirm import").click();
   await page.getByRole("heading", { name: "Import complete" }).waitFor();
+  assert.equal((await learned())?.categoryId, "category-food-groceries");
   const fileBatch = (await fetchData(page, "/imports")).data.find(
     (row: { name: string }) => row.name === "CSV statement",
   );
@@ -834,6 +880,56 @@ async function verifyAdvancedWorkflows(page: Page) {
   assert.equal((await fetchData(page, "/imports")).data.length, 2);
   report(
     "real XLSX sheet selection, manual mapping, formula rejection and discard",
+  );
+
+  await input.setInputFiles({
+    name: "synthetic-encrypted.pdf",
+    mimeType: "application/pdf",
+    buffer: await pdfStatement({
+      pages: 2,
+      scan: "last",
+      password: fictionalPdfPassword,
+    }),
+  });
+  await button("Extract statement").click();
+  await dialog
+    .getByRole("heading", { name: "Unlock statement PDF" })
+    .waitFor({ timeout: 25_000 });
+  const password = dialog.getByLabel("PDF password", { exact: true });
+  if (viewport) {
+    await page.setViewportSize({ width: 320, height: 820 });
+    await scan(page, "PDF password dialog at 320px");
+  }
+  await password.fill("incorrect");
+  await dialog.getByRole("button", { name: "Show password" }).click();
+  assert.equal(await password.getAttribute("type"), "text");
+  await dialog.getByRole("button", { name: "Hide password" }).click();
+  assert.equal(await password.getAttribute("type"), "password");
+  await dialog.getByRole("button", { name: "Unlock PDF", exact: true }).click();
+  await dialog.getByText(/Incorrect PDF password/).waitFor({ timeout: 25_000 });
+  assert.equal(await password.inputValue(), "");
+  await password.fill(fictionalPdfPassword);
+  await dialog.getByRole("button", { name: "Unlock PDF", exact: true }).click();
+  await page.getByText(/OCR used on pages 2/).waitFor({ timeout: 45_000 });
+  await page.getByRole("region", { name: "Statement row preview" }).waitFor();
+  assert(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  );
+  await scan(page, "PDF mapping at 320px");
+  if (viewport) await page.setViewportSize(viewport);
+  await button("Validate mapped rows").click();
+  await page
+    .getByText(/Compare each selected row with the original PDF/)
+    .waitFor();
+  await button("Discard draft").click();
+  await dialog
+    .getByRole("button", { name: "Discard import", exact: true })
+    .click();
+  await button("Extract statement").waitFor();
+  report(
+    "encrypted PDF upload, password retry, mixed OCR, source mapping, and discard",
   );
 }
 
@@ -1052,6 +1148,7 @@ try {
     viewport: { width: 1440, height: 900 },
   });
   const p = await a.newPage();
+  observeApi(p);
   const errors: string[] = [];
   p.on("pageerror", (error) => errors.push(error.message));
   await visit(p, "/accounts");
@@ -1099,6 +1196,7 @@ try {
     viewport: { width: 1440, height: 900 },
   });
   const second = await b.newPage();
+  observeApi(second);
   await visit(second, "/demo");
   await waitDashboard(second);
   const original = await second.evaluate(() =>

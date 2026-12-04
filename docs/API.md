@@ -1,6 +1,6 @@
 # MD FinTrack REST API
 
-The generated OpenAPI specification describes 100 operations across 79 paths, including the binary statement upload. The documentation endpoints are served in loopback development. [Swagger](http://127.0.0.1:5000/docs/) · [OpenAPI document](http://127.0.0.1:5000/api/v1/openapi.json)
+The generated OpenAPI specification includes the spreadsheet and PDF upload flows. The documentation endpoints are served in loopback development. [Swagger](http://127.0.0.1:5000/docs/) · [OpenAPI document](http://127.0.0.1:5000/api/v1/openapi.json)
 
 ## Endpoint inventory
 
@@ -14,11 +14,11 @@ Paths below use the `/api/v1` prefix. Braces indicate path parameters.
 | Accounts              | `GET`, `POST /accounts`, `GET`, `PATCH /accounts/{id}`, `GET /accounts/{id}/transactions`                                                                                                                                                               |
 | Categories            | `GET`, `POST /categories`, `GET`, `PATCH /categories/{id}`, `POST /categories/{id}/subcategories`, `PATCH /categories/{id}/subcategories/{subId}`                                                                                                       |
 | Ledger                | `GET`, `POST /transactions`, `GET`, `PATCH`, `DELETE /transactions/{id}`, `POST /transactions/{id}/duplicate`, `POST /transactions/bulk/delete`, `POST /transactions/bulk/category`, `POST /transfers`, `POST /refunds`, `POST /credit-card-repayments` |
-| Dashboard and reports | `GET /dashboard`, `GET /reminders`, `GET /reports/monthly-expenses`, `GET /reports`, `GET /reports/export` |
+| Dashboard and reports | `GET /dashboard`, `GET /reminders`, `GET /reports/monthly-expenses`, `GET /reports`, `GET /reports/export`                                                                                                                                              |
 | Events                | `GET`, `POST /events`, `GET`, `PATCH /events/{id}`, `POST /events/{id}/allocations`, `PATCH /events/{id}/allocations/{allocationId}`, `POST /events/{id}/expenses`, `PATCH /events/{id}/transactions/{transactionId}`                                   |
 | Vendors               | `GET`, `POST /events/{id}/vendors`, `PATCH /events/{id}/vendors/{vendorId}`, `POST /events/{id}/vendors/{vendorId}/payments`, `POST /events/{id}/vendors/{vendorId}/refunds`                                                                            |
 | Contributions         | `GET`, `POST /events/{id}/contributions`, `PATCH /events/{id}/contributions/{contributionId}`, `POST /events/{id}/contributions/{contributionId}/receipts`                                                                                              |
-| Statement import      | `GET /imports`, `GET /imports/{id}`, `POST /imports/review`, `POST /imports/extract`, `POST /imports/extract/{id}/review`, `DELETE /imports/extract/{id}`, `POST /imports/confirm`, `POST /imports/{id}/undo` |
+| Statement import      | `GET /imports`, `GET /imports/{id}`, `POST /imports/review`, `POST /imports/extract`, `POST /imports/extract/{id}/review`, `DELETE /imports/extract/{id}`, `POST /imports/confirm`, `POST /imports/{id}/undo`                                           |
 | Merchant rules        | `GET`, `POST /merchant-rules`, `PATCH`, `DELETE /merchant-rules/{id}`                                                                                                                                                                                   |
 | Budgets               | `GET`, `POST /budgets`, `GET /budgets/history`, `DELETE /budgets/{month}`, `POST /budgets/{month}/allocations`, `PATCH`, `DELETE /budgets/{month}/allocations/{id}`, `POST /budgets/{month}/copy`                                                       |
 | Recurring             | `GET`, `POST /recurring`, `PATCH /recurring/{id}`, `POST /recurring/{id}/occurrences/{scheduled}`                                                                                                                                                       |
@@ -47,6 +47,15 @@ Backup preview accepts the operation mode and JSON envelope, then returns a norm
 2. `POST /imports/extract/{uploadId}/review` takes `{sheet, header, dateOrder, columns}`. Use a zero-based sheet and zero-based columns, with the one-based source header row. The response includes extracted and rejected row information, reconciliation warnings, and a `previewId` bound to the returned revision. Review and extraction have no ledger side effects.
 3. `POST /imports/confirm` takes `{previewId, acknowledgeIssues, rows}` for a file import and uses the existing `{spec, rows}` contract for synthetic fixtures. File review binds the account and the extracted date, amount, and description. Confirmation requires the revision in `If-Match` and an idempotency key. A stale review returns 412. A valid same-key replay still succeeds after the preview is gone.
 4. `DELETE /imports/extract/{uploadId}` discards an in-memory draft. Drafts are private to the creating session and expire in 15 minutes. Safe undo remains `POST /imports/{id}/undo` for a confirmed batch.
+
+Review rows include optional `suggestion` metadata with normalized merchant, source, reason, confidence, and conflicting rule targets. Confirmation rows may carry an explicit `rememberMerchant` choice. The command stores a valid exact workspace rule with the selected posting in the same transaction. Both fields leave the source key, original reference, posting date, and extracted amount available to the existing duplicate checks. [Categorization](CATEGORIZATION.md)
+
+PDF uploads use the same confirmation, idempotency and undo endpoints after extraction.
+
+1. `POST /imports/pdf` takes the same binary body and query parameters as the spreadsheet upload, without `format`. The 202 response gives a private job ID.
+2. Poll `GET /imports/pdf/{id}` for `extracting` with stage and page progress, `password` with remaining attempts, `ready` with a shared `UploadPreview`, or `failed` with a safe explanation. Unknown, expired, and unauthorized jobs return 404.
+3. `POST /imports/pdf/{id}/password` takes `{password}` and returns 202 when a retry starts. The body limit is 2 KiB. Each job permits three supplied passwords.
+4. `DELETE /imports/pdf/{id}` terminates work and discards the job or draft. It returns 204. Saturation and rate limits return 429. A ready PDF may include optional `firstRow` and `lastRow` in the existing mapping request, with one-based preview row numbers after the header. [Statement import](STATEMENT_IMPORT.md)
 
 ## Manual local smoke test
 

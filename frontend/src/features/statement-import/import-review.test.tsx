@@ -16,6 +16,7 @@ import {
   type StatementSpec,
 } from "./statement-fixtures";
 import { ImportWizard } from "./import-wizard";
+import { ReviewTable } from "./review-table";
 
 const spec: StatementSpec = {
   institution: "SBI",
@@ -25,6 +26,47 @@ const spec: StatementSpec = {
   fixture: "everyday",
 };
 beforeEach(() => localStorage.clear());
+
+it("requires explicit permission to replace a reviewed category during bulk assignment", () => {
+  const data = createDemoDataset();
+  const extraction = makeFixture(spec);
+  if (extraction.state !== "completed")
+    throw Error("Expected completed fixture");
+  const review = makeReview(extraction, spec, data);
+  const row = {
+    ...review.rows[0],
+    classStatus: "Reviewed" as const,
+    selected: true,
+  };
+  const saved = vi.fn();
+  const store = createAppStore();
+  render(
+    <Provider store={store}>
+      <ReviewTable rows={[row]} context={review.context} onChange={saved} />
+    </Provider>,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Assign category" }));
+  const dialog = screen.getByRole("dialog", {
+    name: "Bulk category assignment",
+  });
+  fireEvent.change(within(dialog).getByRole("combobox", { name: "Category" }), {
+    target: { value: "category-shopping" },
+  });
+  const apply = within(dialog).getByRole("button", {
+    name: "Apply assignment",
+  });
+  expect(apply).toBeDisabled();
+  fireEvent.click(
+    within(dialog).getByLabelText("Replace explicitly reviewed categories"),
+  );
+  fireEvent.click(apply);
+  expect(saved).toHaveBeenCalledWith([
+    expect.objectContaining({
+      categoryId: "category-shopping",
+      rememberMerchant: false,
+    }),
+  ]);
+});
 
 it("uses deterministic priority and ignores archived or incompatible rule targets", () => {
   const data = createDemoDataset();
@@ -99,7 +141,7 @@ it("keeps identical source attributes reviewable when source rows differ", () =>
 
 it("reviews three extracted fixtures without touching the ledger before confirmation", async () => {
   const store = createAppStore();
-  const commit = vi.fn(() => undefined);
+  const commit = vi.fn(store.commitStatementImport);
   const router = createMemoryRouter([
     {
       path: "/",
@@ -121,6 +163,7 @@ it("reviews three extracted fixtures without touching the ledger before confirma
     /Unsupported/,
   );
   const original = store.getState().financial.data.transactions.length;
+  const originalRules = store.getState().financial.data.merchantRules.length;
   fireEvent.click(screen.getByRole("button", { name: "Use demo statement" }));
   fireEvent.click(
     await screen.findByRole("button", { name: "Continue to classification" }),
@@ -147,10 +190,9 @@ it("reviews three extracted fixtures without touching the ledger before confirma
       .getByRole("button", { name: "Save correction" })
       .closest("form")!,
   );
-  expect(store.getState().financial.data.merchantRules.at(-1)).toMatchObject({
-    match: "Swiggy",
-    mode: "exact",
-  });
+  expect(store.getState().financial.data.merchantRules).toHaveLength(
+    originalRules,
+  );
   fireEvent.click(screen.getByRole("button", { name: "Review confirmation" }));
   expect(
     screen.getByRole("heading", { name: "Confirm ledger import" }),
@@ -158,6 +200,16 @@ it("reviews three extracted fixtures without touching the ledger before confirma
   expect(store.getState().financial.data.transactions).toHaveLength(original);
   fireEvent.click(screen.getByRole("button", { name: "Confirm import" }));
   expect(commit).toHaveBeenCalledTimes(1);
+  expect(store.getState().financial.data.merchantRules).toContainEqual(
+    expect.objectContaining({
+      match: "swiggy",
+      mode: "exact",
+      accountId: "salary",
+    }),
+  );
+  expect(store.getState().financial.data.transactions.length).toBeGreaterThan(
+    original,
+  );
   expect(
     screen.getByRole("heading", { name: "Import complete" }),
   ).toBeInTheDocument();

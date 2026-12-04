@@ -1,6 +1,6 @@
 import { Provider } from "react-redux";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it } from "vitest";
 import { createAppStore } from "@/app/store";
@@ -28,19 +28,22 @@ function renderDashboard() {
 
 beforeEach(() => localStorage.clear());
 
-it("updates the period and category scope while persisting the theme", async () => {
-  const user = userEvent.setup();
+it("updates the period and category scope while persisting the theme", () => {
   const store = renderDashboard();
   const breakdown = screen
     .getByRole("heading", { name: "Spending breakdown" })
     .closest("section")!;
-  await user.selectOptions(screen.getByLabelText("Expense scope"), "event");
+  fireEvent.change(screen.getByLabelText("Expense scope"), {
+    target: { value: "event" },
+  });
   expect(within(breakdown).getByText("₹12,000")).toBeInTheDocument();
-  await user.selectOptions(screen.getByLabelText("Dashboard month"), "2026-06");
+  fireEvent.change(screen.getByLabelText("Dashboard month"), {
+    target: { value: "2026-06" },
+  });
   expect(screen.queryByLabelText("Header month")).not.toBeInTheDocument();
   expect(store.getState().workspace.month).toBe("2026-06");
   expect(within(breakdown).getByText("₹2,280")).toBeInTheDocument();
-  await user.click(
+  fireEvent.click(
     screen.getAllByRole("button", { name: "Switch to light mode" })[0],
   );
   expect(document.documentElement).toHaveAttribute("data-theme", "light");
@@ -53,7 +56,9 @@ it("adds a validated demo transaction and updates the selected dashboard", async
   const initial = store.getState().financial.data;
   const bank = initial.accounts.find(({ id }) => id === "salary")!;
   const start = summarizeAccount(bank, initial.transactions).position;
-  await user.click(screen.getByRole("button", { name: "Add transaction" }));
+  await act(async () => {
+    await user.click(screen.getByRole("button", { name: "Add transaction" }));
+  });
   const dialog = await screen.findByRole("dialog");
   await user.click(
     within(dialog).getByRole("button", { name: "Add transaction" }),

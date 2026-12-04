@@ -1,6 +1,12 @@
-import { useState, type FormEvent } from "react";
-import { nanoid } from "@reduxjs/toolkit";
-import { useAppSelector, useFinancialCommand } from "@/app/store";
+import { pdfSourceLabel } from "./source-location";
+import { useMemo, useState, type FormEvent } from "react";
+import { useAppSelector } from "@/app/store";
+import {
+  createCategorizer,
+  suggestionSources,
+  type Suggestion,
+} from "./categorization";
+import { statementMerchant } from "./merchant-normalization";
 import {
   EmptyState,
   FinanceDialog,
@@ -17,6 +23,7 @@ import { TransactionDetails } from "@/features/transactions/transaction-details"
 import { dayLabel, inr } from "@/utils/format";
 import {
   allowedStatementTypes,
+  duplicateChecker,
   duplicateStatus,
   rowIssue,
   type Duplicate,
@@ -29,9 +36,8 @@ function reviewCounts(
   context: StatementContext,
   data: Dataset,
 ) {
-  const duplicates = new Map(
-    rows.map((row) => [row.rowId, duplicateStatus(row, context, data, rows)]),
-  );
+  const { check } = duplicateChecker(context, data, rows);
+  const duplicates = new Map(rows.map((row) => [row.rowId, check(row)]));
   const count = (status: Duplicate["status"]) =>
     [...duplicates.values()].filter((item) => item.status === status).length;
   return {
@@ -70,9 +76,8 @@ function ReviewEditor({
   onClose: () => void;
 }) {
   const [draft, setDraft] = useState(row);
-  const [learn, setLearn] = useState(false);
+  const [learn, setLearn] = useState(Boolean(row.rememberMerchant));
   const [issue, setIssue] = useState("");
-  const run = useFinancialCommand(true);
   const accounts = data.accounts.filter(
     ({ archived, type }) => !archived && type !== "loan",
   );
@@ -93,11 +98,23 @@ function ReviewEditor({
     setDraft((value) => ({ ...value, ...change }));
     setIssue("");
   };
-  async function save(e: FormEvent<HTMLFormElement>) {
+  const identity = statementMerchant(row);
+  const canLearn =
+    !identity.personalAddress &&
+    Boolean(identity.key) &&
+    identity.key.length <= 80;
+  function save(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const next: ReviewRow = {
       ...draft,
       classStatus: "Reviewed",
+      suggestion: {
+        merchant: identity.name || draft.merchant,
+        source: "User selection",
+        reason: "You reviewed this transaction.",
+        reliability: "High",
+        reviewRequired: false,
+      },
       selected:
         dup.status === "Unique" ||
         (dup.status === "Possible" && draft.keepSeparate),
@@ -107,28 +124,15 @@ function ReviewEditor({
       setIssue(error);
       return;
     }
-    if (learn && (next.type === "expense" || next.type === "income")) {
-      const saving = run({
-        kind: "save-rule",
-        rule: {
-          id: nanoid(),
-          match: (row.sourceMerchant ?? row.merchant).trim(),
-          mode: "exact",
-          direction: next.direction,
-          accountId: next.accountId,
-          categoryId: next.categoryId,
-          subcategoryId: next.subcategoryId || undefined,
-          priority: 50,
-          active: true,
-        },
-      });
-      const error = saving instanceof Promise ? await saving : saving;
-      if (error) {
-        setIssue(error);
-        return;
-      }
-    }
-    onSave(next);
+    onSave({
+      ...next,
+      rememberMerchant: Boolean(
+        next.selected &&
+        learn &&
+        canLearn &&
+        (next.type === "expense" || next.type === "income"),
+      ),
+    });
   }
   return (
     <FinanceDialog
@@ -308,15 +312,22 @@ function ReviewEditor({
           </label>
         )}
         {(draft.type === "expense" || draft.type === "income") &&
-          draft.categoryId && (
-            <label className="phase3-check">
-              <input
-                type="checkbox"
-                checked={learn}
-                onChange={(e) => setLearn(e.target.checked)}
-              />{" "}
-              Always categorize matching transactions this way
-            </label>
+          draft.categoryId &&
+          canLearn && (
+            <div>
+              <label className="phase3-check">
+                <input
+                  type="checkbox"
+                  checked={learn}
+                  aria-describedby="remember-merchant-help"
+                  onChange={(e) => setLearn(e.target.checked)}
+                />{" "}
+                Always categorize matching transactions this way
+              </label>
+              <small id="remember-merchant-help">
+                The preference is saved when this row is posted.
+              </small>
+            </div>
           )}
         {issue && (
           <p role="alert" className="negative">
@@ -327,14 +338,18 @@ function ReviewEditor({
           <Button onClick={onClose}>Cancel</Button>
           <Button
             variant="ghost"
-            disabled={run.pending}
             onClick={() =>
-              onSave({ ...draft, classStatus: "Needs review", selected: false })
+              onSave({
+                ...draft,
+                classStatus: "Needs review",
+                selected: false,
+                rememberMerchant: false,
+              })
             }
           >
             Mark as needs review
           </Button>
-          <Button variant="primary" type="submit" disabled={run.pending}>
+          <Button variant="primary" type="submit">
             Save correction
           </Button>
         </div>
@@ -360,9 +375,15 @@ export function ReviewTable({
   const [editing, setEditing] = useState<ReviewRow>();
   const [raw, setRaw] = useState<ReviewRow>();
   const [matchId, setMatchId] = useState<string>();
-  const [bulk, setBulk] = useState<"category" | "event">();
+  const [bulk, setBulk] = useState<"category" | "event" | "rules">();
   const [bulkValue, setBulkValue] = useState("");
-  const counts = reviewCounts(rows, context, data);
+  const [replaceChoices, setReplaceChoices] = useState(false);
+  const [sourceFilter, setSourceFilter] = useState("");
+  const counts = useMemo(
+    () => reviewCounts(rows, context, data),
+    [rows, context, data],
+  );
+  const categorize = useMemo(() => createCategorizer(data), [data]);
   const duplicate = (row: ReviewRow): Duplicate =>
     counts.duplicates.get(row.rowId) ?? { status: "Unique" };
   const issue = (row: ReviewRow) =>
@@ -378,10 +399,17 @@ export function ReviewTable({
         (row.description + " " + row.merchant)
           .toLowerCase()
           .includes(search.trim().toLowerCase()) &&
+        (!sourceFilter || row.suggestion?.source === sourceFilter) &&
         (!filter ||
-          (filter === "review"
-            ? Boolean(issue(row))
-            : duplicate(row).status === filter)),
+          (filter === "review" && Boolean(issue(row))) ||
+          (filter === "uncertain" &&
+            row.suggestion?.reliability === "Uncertain") ||
+          (filter === "uncategorized" &&
+            (row.classStatus === "Uncategorized" ||
+              (!row.categoryId &&
+                row.type !== "transfer" &&
+                row.type !== "refund"))) ||
+          duplicate(row).status === filter),
     )
     .sort((a, b) =>
       sort === "amount"
@@ -394,6 +422,24 @@ export function ReviewTable({
   const current = Math.min(page, pageCount);
   const visible = filtered.slice((current - 1) * 5, current * 5);
   const selected = rows.filter(({ selected }) => selected);
+  const applicable =
+    bulk === "rules"
+      ? new Map(
+          selected.map((row) => [row.rowId, categorize(row, row.accountId)]),
+        )
+      : undefined;
+  const overrides = selected.filter(
+    (row) => row.classStatus === "Reviewed",
+  ).length;
+  const ruleChanges = selected.filter((row) => {
+    const suggestion = applicable?.get(row.rowId);
+    return (
+      suggestion?.source === "User merchant rule" &&
+      suggestion.type === row.type &&
+      !suggestion.reviewRequired &&
+      (row.classStatus !== "Reviewed" || replaceChoices)
+    );
+  });
   const eligible = visible.filter((row) => !issue(row));
   const allSelected =
     eligible.length > 0 && eligible.every(({ selected }) => selected);
@@ -419,6 +465,15 @@ export function ReviewTable({
     const sub = cat?.subcategories.find(({ id }) => id === row.subcategoryId);
     return (cat?.name ?? "—") + (sub ? " / " + sub.name : "");
   };
+  const reason = (suggestion?: Suggestion) =>
+    suggestion && (
+      <small>
+        {suggestion.source} · {suggestion.reliability}. {suggestion.reason}
+        {suggestion.conflicts?.length
+          ? " " + suggestion.conflicts.length + " overlapping rules."
+          : ""}
+      </small>
+    );
   const accountName = (row: ReviewRow) =>
     data.accounts.find(({ id }) => id === row.accountId)?.name ?? "—";
   const eventName = (row: ReviewRow) =>
@@ -488,8 +543,25 @@ export function ReviewTable({
             >
               <option value="">All rows</option>
               <option value="review">Needs review</option>
+              <option value="uncertain">Low confidence</option>
+              <option value="uncategorized">Uncategorized</option>
               {["Unique", "Possible", "Confirmed"].map((status) => (
                 <option key={status}>{status}</option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Suggestion source
+            <select
+              value={sourceFilter}
+              onChange={(event) => {
+                setSourceFilter(event.target.value);
+                setPage(1);
+              }}
+            >
+              <option value="">All sources</option>
+              {suggestionSources.map((source) => (
+                <option key={source}>{source}</option>
               ))}
             </select>
           </label>
@@ -527,9 +599,19 @@ export function ReviewTable({
             onClick={() => {
               setBulk("category");
               setBulkValue("");
+              setReplaceChoices(false);
             }}
           >
             Assign category
+          </Button>
+          <Button
+            disabled={!selected.length}
+            onClick={() => {
+              setBulk("rules");
+              setReplaceChoices(false);
+            }}
+          >
+            Apply merchant rules
           </Button>
           <Button
             disabled={!selected.length || !sameType || bulkType !== "expense"}
@@ -581,8 +663,23 @@ export function ReviewTable({
                     <tr key={row.rowId} data-selected={row.selected}>
                       <td>{check(row)}</td>
                       <td className="transaction-date">{dayLabel(row.date)}</td>
-                      <td>{row.description}</td>
-                      <td>{row.merchant}</td>
+                      <td>
+                        {row.description}
+                        {pdfSourceLabel(row.rowId) && (
+                          <p className="empty-text">
+                            {pdfSourceLabel(row.rowId)}
+                          </p>
+                        )}
+                      </td>
+                      <td>
+                        {row.merchant}
+                        {row.suggestion?.merchant &&
+                          row.suggestion.merchant !== row.merchant && (
+                            <div>
+                              <small>{row.suggestion.merchant}</small>
+                            </div>
+                          )}
+                      </td>
                       <td>
                         {inr(row.amount)} {row.direction}
                       </td>
@@ -590,7 +687,10 @@ export function ReviewTable({
                       <td>{categoryNames(row)}</td>
                       <td>{accountName(row)}</td>
                       <td>{eventName(row)}</td>
-                      <td>{row.classStatus}</td>
+                      <td>
+                        {row.classStatus}
+                        <div>{reason(row.suggestion)}</div>
+                      </td>
                       <td>{duplicate(row).status}</td>
                       <td>{actions(row)}</td>
                     </tr>
@@ -615,6 +715,9 @@ export function ReviewTable({
                     {row.type ? transactionLabels[row.type] : "Unclassified"}
                   </p>
                   <p>{row.description}</p>
+                  {pdfSourceLabel(row.rowId) && (
+                    <p className="empty-text">{pdfSourceLabel(row.rowId)}</p>
+                  )}
                   <p>
                     {accountName(row)} · {categoryNames(row)} · {eventName(row)}
                   </p>
@@ -622,6 +725,11 @@ export function ReviewTable({
                     <span className="finance-tag">{row.classStatus}</span>
                     <span className="finance-tag">{duplicate(row).status}</span>
                   </div>
+                  {row.suggestion?.merchant &&
+                    row.suggestion.merchant !== row.merchant && (
+                      <small>{row.suggestion.merchant}</small>
+                    )}
+                  {reason(row.suggestion)}
                   {actions(row)}
                 </article>
               ))}
@@ -689,6 +797,18 @@ export function ReviewTable({
                   : inr(raw.runningBalance),
               "Bank reference": raw.reference ?? "—",
               Duplicate: duplicate(raw).explanation ?? "No match",
+              "Suggestion reason": raw.suggestion?.reason ?? "No suggestion",
+              ...(raw.suggestion?.conflicts
+                ? {
+                    "Overlapping rule targets": raw.suggestion.conflicts
+                      .map(
+                        ({ categoryId }) =>
+                          data.categories.find(({ id }) => categoryId === id)
+                            ?.name ?? "Unavailable category",
+                      )
+                      .join(", "),
+                  }
+                : {}),
             }).map(([label, value]) => (
               <div key={label}>
                 <dt>{label}</dt>
@@ -703,25 +823,61 @@ export function ReviewTable({
           title={
             bulk === "category"
               ? "Bulk category assignment"
-              : "Bulk event assignment"
+              : bulk === "rules"
+                ? "Apply merchant rules"
+                : "Bulk event assignment"
           }
-          description={"Apply to " + selected.length + " selected rows."}
+          description={
+            bulk === "rules"
+              ? ruleChanges.length + " selected rows match eligible rules."
+              : "Apply to " + selected.length + " selected rows."
+          }
           onClose={() => setBulk(undefined)}
         >
           <form
             className="finance-form"
             onSubmit={(e) => {
               e.preventDefault();
+              if (bulk === "rules") {
+                const eligible = new Set(ruleChanges.map(({ rowId }) => rowId));
+                onChange(
+                  rows.map((row) => {
+                    if (!eligible.has(row.rowId)) return row;
+                    const suggestion = applicable!.get(row.rowId)!;
+                    return {
+                      ...row,
+                      suggestion,
+                      categoryId: suggestion.categoryId!,
+                      subcategoryId: suggestion.subcategoryId ?? "",
+                      classStatus: "Matched rule",
+                      rememberMerchant: false,
+                    };
+                  }),
+                );
+                setBulk(undefined);
+                return;
+              }
               onChange(
                 rows.map((row) =>
                   row.selected
                     ? bulk === "category"
-                      ? {
-                          ...row,
-                          categoryId: bulkValue,
-                          subcategoryId: "",
-                          classStatus: "Reviewed",
-                        }
+                      ? row.classStatus === "Reviewed" && !replaceChoices
+                        ? row
+                        : {
+                            ...row,
+                            categoryId: bulkValue,
+                            subcategoryId: "",
+                            classStatus: "Reviewed",
+                            rememberMerchant: false,
+                            suggestion: {
+                              merchant:
+                                row.suggestion?.merchant || row.merchant,
+                              source: "User selection",
+                              reason: "You assigned this category in bulk.",
+                              reliability: "High",
+                              reviewRequired: false,
+                            },
+                          }
                       : { ...row, eventId: bulkValue }
                     : row,
                 ),
@@ -729,28 +885,52 @@ export function ReviewTable({
               setBulk(undefined);
             }}
           >
-            <label>
-              {bulk === "category" ? "Category" : "Event"}
-              <select
-                value={bulkValue}
-                required={bulk === "category"}
-                onChange={(e) => setBulkValue(e.target.value)}
-              >
-                <option value="">
-                  {bulk === "category" ? "Choose category" : "Regular expense"}
-                </option>
-                {(bulk === "category"
-                  ? bulkCategories
-                  : data.events.filter(acceptsNewEventEntries)
-                ).map(({ id, name }) => (
-                  <option key={id} value={id}>
-                    {name}
+            {bulk !== "rules" && (
+              <label>
+                {bulk === "category" ? "Category" : "Event"}
+                <select
+                  value={bulkValue}
+                  required={bulk === "category"}
+                  onChange={(e) => setBulkValue(e.target.value)}
+                >
+                  <option value="">
+                    {bulk === "category"
+                      ? "Choose category"
+                      : "Regular expense"}
                   </option>
-                ))}
-              </select>
-            </label>
+                  {(bulk === "category"
+                    ? bulkCategories
+                    : data.events.filter(acceptsNewEventEntries)
+                  ).map(({ id, name }) => (
+                    <option key={id} value={id}>
+                      {name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {overrides > 0 && bulk !== "event" && (
+              <label className="phase3-check">
+                <input
+                  type="checkbox"
+                  checked={replaceChoices}
+                  onChange={(event) => setReplaceChoices(event.target.checked)}
+                />
+                Replace explicitly reviewed categories
+              </label>
+            )}
             <div className="dialog-actions">
-              <Button variant="primary" type="submit">
+              <Button
+                variant="primary"
+                type="submit"
+                disabled={
+                  bulk === "rules"
+                    ? !ruleChanges.length
+                    : bulk === "category" &&
+                      overrides === selected.length &&
+                      !replaceChoices
+                }
+              >
                 Apply assignment
               </Button>
             </div>

@@ -356,11 +356,8 @@ export default function TransactionForm({
     setAccountSetup(undefined);
   }
 
-  function openAccountSetup() {
-    accountSetupTrigger.current =
-      document.activeElement instanceof HTMLElement
-        ? document.activeElement
-        : null;
+  function openAccountSetup(trigger: HTMLElement | null) {
+    accountSetupTrigger.current = trigger;
     setAccountSetup(
       needsDestination && accounts[0]?.id === values.accountId
         ? "destinationAccountId"
@@ -489,7 +486,11 @@ export default function TransactionForm({
             accountSetupRequired
               ? (event) => {
                   event.preventDefault();
-                  openAccountSetup();
+                  const submitter = (event.nativeEvent as SubmitEvent)
+                    .submitter;
+                  openAccountSetup(
+                    submitter instanceof HTMLElement ? submitter : null,
+                  );
                 }
               : handleSubmit(save)
           }
@@ -632,7 +633,10 @@ export default function TransactionForm({
             {needsAccount ? (
               <div className="finance-form">
                 <span>{accountLabel}</span>
-                <Button ref={addAccountButton} onClick={openAccountSetup}>
+                <Button
+                  ref={addAccountButton}
+                  onClick={(event) => openAccountSetup(event.currentTarget)}
+                >
                   Add account
                 </Button>
               </div>
@@ -657,7 +661,10 @@ export default function TransactionForm({
               (needsDestination ? (
                 <div className="finance-form">
                   <span>Destination account</span>
-                  <Button ref={addAccountButton} onClick={openAccountSetup}>
+                  <Button
+                    ref={addAccountButton}
+                    onClick={(event) => openAccountSetup(event.currentTarget)}
+                  >
                     Add account
                   </Button>
                 </div>

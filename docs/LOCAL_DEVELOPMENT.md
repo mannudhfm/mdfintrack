@@ -79,6 +79,12 @@ Remove-Item Env:MDFINTRACK_BROWSER
 
 Run `npm.cmd run benchmark:workspace --prefix backend` against the isolated test database for synthetic performance measurements. The recovery guide lists the archive and real service restart checks. [Recovery drill](RECOVERY.md)
 
+For PDF support, use Node.js 22.13+ or 24+ and install the locked backend dependencies for the host architecture, including Canvas and the English OCR asset. No download is triggered by an upload. Generate fictional statements with `npm.cmd run fixtures:pdf --prefix backend`. To exercise the compiled PDF worker, build the backend and run `npm.cmd run benchmark:pdf --prefix backend -- --compiled`. [PDF testing walkthrough](STATEMENT_IMPORT.md#fictional-pdf-walkthrough)
+
+With Firefox and WebKit installed, run `npm.cmd run test:browser:pdf --prefix backend` for the encrypted PDF and OCR workflow at 320px on both engines. Set `MDFINTRACK_BROWSER` to `firefox` or `webkit` to select one. This runner uses port 15174 and the isolated PostgreSQL test fixture.
+
+Run `npm.cmd run benchmark:categorization --prefix backend` for the labeled synthetic corpus. Add `-- --postgres` to measure review and confirmation on the guarded local test database. Check the target variables before a test run, especially after switching the local runtime to a remote database. Leave the isolated `TEST_DATABASE_URL` on the loopback test service. A remote runtime connection does not authorize migrations, fixtures, or cleanup on that host.
+
 The browser suite tests signed-in CSV and XLSX imports using synthetic bytes. To repeat the workflow manually, start the local app on the exact configured origin and use the fictional example. This setup supports one `AUTH_ORIGIN` per process. [Statement import walkthrough](STATEMENT_IMPORT.md)
 
 ## Dependency verification

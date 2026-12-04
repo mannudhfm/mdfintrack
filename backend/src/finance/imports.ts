@@ -34,10 +34,12 @@ import {
   previewTables,
 } from "../statements/normalize.js";
 import { statementDrafts } from "../statements/drafts.js";
+import { pdfJobs } from "../statements/pdf-jobs.js";
+import { readPdfLimits } from "../statements/pdf-limits.js";
 import { StatementError } from "../statements/table.js";
 import {
   allowedStatementTypes,
-  duplicateStatus,
+  duplicateChecker,
   makeReview,
   specIssue,
   type ReviewRow,
@@ -59,6 +61,7 @@ const selection = z.strictObject({
   rowId: idField,
   selected: z.boolean(),
   keepSeparate: z.boolean().optional(),
+  rememberMerchant: z.boolean().optional(),
   date: dateSchema.optional(),
   merchant: z.string().trim().min(1).max(80).optional(),
   description: z.string().max(500).optional(),
@@ -82,9 +85,9 @@ const confirm = z.union([
     rows: z.array(selection).min(1).max(STATEMENT_MAX_ROWS),
   }),
 ]);
-const upload = spec
-  .omit({ fixture: true })
-  .extend({ format: z.enum(["csv", "xlsx"]) });
+const statementUpload = spec.omit({ fixture: true });
+const upload = statementUpload.extend({ format: z.enum(["csv", "xlsx"]) });
+const passwordBody = z.strictObject({ password: z.string().min(1).max(256) });
 const ruleBody = merchantRuleSchema
   .omit({ id: true })
   .extend({ id: idField.optional() });
@@ -101,7 +104,133 @@ export function importApi(db: PrismaClient, guards: Guards, docs: ApiDocs) {
   const router = Router();
   const { read, view, write } = financeRoutes(router, db, guards, docs);
   const drafts = statementDrafts();
+  const pdfLimits = readPdfLimits();
+  const jobs = pdfJobs(drafts, pdfLimits);
+  async function setup(
+    owner: { workspaceId: string },
+    requested: z.infer<typeof statementUpload>,
+  ) {
+    const account = await db.account.findFirst({
+      where: {
+        workspace_id: owner.workspaceId,
+        id: requested.accountId,
+        archived: false,
+      },
+      select: { kind: true, institution: true },
+    });
+    if (!account) throw missing();
+    if (
+      requested.type === "credit"
+        ? account.kind !== "credit"
+        : !["bank", "savings"].includes(account.kind)
+    )
+      throw invalid("Choose a matching active bank or credit card account.");
+    return {
+      ...requested,
+      institution: account.institution || requested.institution,
+      fixture: "everyday",
+    } as const;
+  }
   let activeUploads = 0;
+  let activePdfRequests = 0;
+  router.post(
+    "/imports/pdf",
+    guards.requireAuth,
+    guards.csrfWrite,
+    (req, res, next) => {
+      if (!req.is("application/octet-stream"))
+        throw new ApiError(
+          415,
+          "STATEMENT_FORMAT",
+          "Send a PDF statement as binary data.",
+        );
+      if (activePdfRequests >= 2)
+        throw new ApiError(
+          429,
+          "STATEMENT_BUSY",
+          "PDF extraction is busy. Try again shortly.",
+        );
+      activePdfRequests++;
+      const timer = setTimeout(() => req.destroy(), 15_000).unref();
+      res.once("close", () => {
+        clearTimeout(timer);
+        activePdfRequests--;
+      });
+      next();
+    },
+    raw({
+      type: "application/octet-stream",
+      limit: pdfLimits.uploadBytes,
+      inflate: false,
+    }),
+    async (req, res) => {
+      const owner = principal(res);
+      const requested = input(statementUpload, req.query);
+      const statement = await setup(owner, requested);
+      if (!Buffer.isBuffer(req.body)) throw invalid("Choose a PDF statement.");
+      res.status(202).json(jobs.start(owner, statement, req.body));
+    },
+  );
+  router.get("/imports/pdf/:id", guards.requireAuth, (req, res) => {
+    res.json(jobs.status(input(z.uuid(), req.params.id), principal(res)));
+  });
+  router.post(
+    "/imports/pdf/:id/password",
+    guards.requireAuth,
+    guards.csrfWrite,
+    (req, res) => {
+      try {
+        const { password } = input(passwordBody, req.body);
+        res
+          .status(202)
+          .json(
+            jobs.password(
+              input(z.uuid(), req.params.id),
+              principal(res),
+              password,
+            ),
+          );
+      } finally {
+        req.body = undefined;
+      }
+    },
+  );
+  router.delete(
+    "/imports/pdf/:id",
+    guards.requireAuth,
+    guards.csrfWrite,
+    (req, res) => {
+      jobs.discard(input(z.uuid(), req.params.id), principal(res));
+      res.status(204).end();
+    },
+  );
+  docs.add("/imports/pdf", "post", "Start private PDF extraction", {
+    private: true,
+    csrf: true,
+    status: 202,
+    query: Object.keys(statementUpload.shape),
+    binaryUpload: true,
+  });
+  docs.add("/imports/pdf/{id}", "get", "Read the private PDF job status", {
+    private: true,
+  });
+  docs.add(
+    "/imports/pdf/{id}/password",
+    "post",
+    "Supply the password for a PDF job",
+    {
+      private: true,
+      csrf: true,
+      status: 202,
+      body: passwordBody,
+    },
+  );
+  docs.add(
+    "/imports/pdf/{id}",
+    "delete",
+    "Cancel a PDF job and discard its draft",
+    { private: true, csrf: true, status: 204 },
+  );
   router.post(
     "/imports/extract",
     guards.requireAuth,
@@ -135,21 +264,7 @@ export function importApi(db: PrismaClient, guards: Guards, docs: ApiDocs) {
     async (req, res) => {
       const { format, ...requested } = input(upload, req.query);
       const owner = principal(res);
-      const account = await db.account.findFirst({
-        where: {
-          workspace_id: owner.workspaceId,
-          id: requested.accountId,
-          archived: false,
-        },
-        select: { kind: true, institution: true },
-      });
-      if (!account) throw missing();
-      if (
-        requested.type === "credit"
-          ? account.kind !== "credit"
-          : !["bank", "savings"].includes(account.kind)
-      )
-        throw invalid("Choose a matching active bank or credit card account.");
+      const statement = await setup(owner, requested);
       if (!Buffer.isBuffer(req.body)) throw invalid("Choose a statement file.");
       const controller = new AbortController();
       res.once("close", () => controller.abort());
@@ -167,11 +282,7 @@ export function importApi(db: PrismaClient, guards: Guards, docs: ApiDocs) {
           format,
           digest,
           tables,
-          spec: {
-            ...requested,
-            institution: account.institution || requested.institution,
-            fixture: "everyday",
-          },
+          spec: statement,
         });
         res.status(201).json({ uploadId, sheets: previewTables(tables) });
       } catch (error) {
@@ -214,6 +325,12 @@ export function importApi(db: PrismaClient, guards: Guards, docs: ApiDocs) {
           throw error;
         }
       })();
+      if (draft.pdf?.omittedPages.length)
+        normalized.summary.warnings.push(
+          "PDF pages " +
+            draft.pdf.omittedPages.join(", ") +
+            " were excluded because their layout could not be read. Compare the imported rows with the statement.",
+        );
       const extraction = {
         state: "completed",
         name: draft.format.toUpperCase() + " statement",
@@ -233,13 +350,14 @@ export function importApi(db: PrismaClient, guards: Guards, docs: ApiDocs) {
             summary: normalized.summary,
           };
         const { context, rows } = makeReview(extraction, draft.spec, data);
+        const { check } = duplicateChecker(context, data, rows);
         return {
           state: "completed",
           context: { ...context, previewId },
           summary: normalized.summary,
           rows: rows.map((row) => ({
             ...row,
-            duplicate: duplicateStatus(row, context, data, rows),
+            duplicate: check(row),
           })),
         };
       });
@@ -320,12 +438,13 @@ export function importApi(db: PrismaClient, guards: Guards, docs: ApiDocs) {
             message: "message" in demo ? demo.message : undefined,
           };
         const { context, rows } = review;
+        const { check } = duplicateChecker(context, data, rows);
         return {
           state: demo.state,
           context,
           rows: rows.map((row) => ({
             ...row,
-            duplicate: duplicateStatus(row, context, data, rows),
+            duplicate: check(row),
           })),
         };
       });
@@ -382,12 +501,11 @@ export function importApi(db: PrismaClient, guards: Guards, docs: ApiDocs) {
       const overrides = new Map(
         (body.rows ?? []).map((row) => [row.rowId, row]),
       );
+      const availableRows = new Set(review.rows.map(({ rowId }) => rowId));
       if (
         body.rows &&
         (overrides.size !== body.rows.length ||
-          body.rows.some(
-            (row) => !review.rows.some((item) => item.rowId === row.rowId),
-          ))
+          body.rows.some((row) => !availableRows.has(row.rowId)))
       )
         throw invalid("Select distinct rows from the current review.");
       const rows = review.rows.map((row): ReviewRow => {

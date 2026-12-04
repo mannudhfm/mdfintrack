@@ -1,6 +1,7 @@
+import { detectColumns } from "./columns.js";
 import { z } from "zod";
 import { dateSchema, MAX_MONEY } from "../finance/domain.js";
-import { normalize } from "../../../frontend/src/features/statement-import/import-review.js";
+import { normalize } from "../../../frontend/src/features/statement-import/statement-text.js";
 import type { ExtractedRow } from "../../../frontend/src/features/statement-import/statement-fixtures.js";
 import {
   mappingFields,
@@ -17,74 +18,6 @@ import {
   type Table,
 } from "./table.js";
 
-const alias: Record<MappingField, string[]> = {
-  date: [
-    "date",
-    "transaction date",
-    "txn date",
-    "posting date",
-    "trade date",
-    "tran date",
-    "transaction dt",
-  ],
-  valueDate: ["value date", "effective date"],
-  description: [
-    "description",
-    "narration",
-    "particulars",
-    "transaction description",
-    "remarks",
-    "details",
-    "transaction details",
-  ],
-  debit: [
-    "debit",
-    "debit amount",
-    "withdrawal",
-    "withdrawals",
-    "withdrawal amount",
-    "dr amount",
-    "paid out",
-    "money out",
-  ],
-  credit: [
-    "credit",
-    "credit amount",
-    "deposit",
-    "deposits",
-    "deposit amount",
-    "cr amount",
-    "paid in",
-    "money in",
-  ],
-  amount: ["amount", "transaction amount", "signed amount", "txn amount"],
-  indicator: [
-    "dr cr",
-    "cr dr",
-    "direction",
-    "debit credit",
-    "credit debit",
-    "dr or cr",
-  ],
-  reference: [
-    "reference",
-    "reference number",
-    "transaction reference",
-    "ref no",
-    "cheque no",
-    "utr",
-    "utr number",
-    "reference no",
-  ],
-  balance: [
-    "balance",
-    "running balance",
-    "closing balance",
-    "available balance",
-  ],
-  currency: ["currency", "ccy", "currency code"],
-};
-
 export const mappingSchema = z.strictObject({
   sheet: z
     .number()
@@ -92,6 +25,8 @@ export const mappingSchema = z.strictObject({
     .min(0)
     .max(maxSheets - 1),
   header: z.number().int().min(1).max(1_048_576),
+  firstRow: z.number().int().min(2).max(2000).optional(),
+  lastRow: z.number().int().min(2).max(2000).optional(),
   dateOrder: z.enum(["unambiguous", "day-first", "month-first"]),
   columns: z.partialRecord(
     z.enum(mappingFields),
@@ -102,24 +37,6 @@ export const mappingSchema = z.strictObject({
       .max(maxColumns - 1),
   ),
 });
-
-function detectColumns(cells: Cell[]) {
-  const columns: StatementMapping["columns"] = {};
-  for (const field of mappingFields) {
-    const matches = cells.flatMap((cell, index) => {
-      const label = normalize(cell.text).replace(/ (?:inr|rs)$/u, "");
-      return alias[field].includes(label) ? [index] : [];
-    });
-    if (matches.length === 1) columns[field] = matches[0];
-  }
-  if (
-    columns.amount !== undefined &&
-    (columns.debit !== undefined || columns.credit !== undefined)
-  )
-    delete columns.amount;
-  if (columns.amount === undefined) delete columns.indicator;
-  return columns;
-}
 
 export function previewTables(tables: Table[]): SheetPreview[] {
   return tables.map((table, sheet) => {
@@ -158,6 +75,7 @@ export function previewTables(tables: Table[]): SheetPreview[] {
       ),
       rows: sample.map((row) => ({
         number: row.number,
+        source: row.source,
         cells: row.cells.map((cell) =>
           cell.kind === "formula"
             ? "Formula (ignored)"
@@ -180,6 +98,19 @@ function validateMapping(
 ): asserts table is Table {
   if (!table || !table.rows.some((row) => row.number === mapping.header))
     throw new StatementError("Choose an existing sheet and header row.");
+  if (mapping.firstRow !== undefined || mapping.lastRow !== undefined) {
+    const min = mapping.firstRow ?? mapping.header + 1;
+    const max = mapping.lastRow ?? table.rows.at(-1)!.number;
+    if (
+      !table.rows.some((row) => row.source) ||
+      min <= mapping.header ||
+      max < min ||
+      max > table.rows.at(-1)!.number
+    )
+      throw new StatementError(
+        "Choose a valid PDF row range after the header.",
+      );
+  }
   const { columns } = mapping;
   const indexes = Object.values(columns);
   if (new Set(indexes).size !== indexes.length)
@@ -357,6 +288,14 @@ export function normalizeTable(
     rejected: [],
     warnings: [],
   };
+  if (table.rows.some((row) => row.source?.method === "ocr"))
+    summary.warnings.push(
+      "Scanned rows were read by OCR. Compare each selected row with the original PDF before posting.",
+    );
+  if (mapping.firstRow !== undefined || mapping.lastRow !== undefined)
+    summary.warnings.push(
+      "A manual PDF row range was selected. Verify which rows were excluded before posting.",
+    );
   let opening: number | undefined, closing: number | undefined;
   for (const row of table.rows) {
     if (row.number === mapping.header) continue;
@@ -378,7 +317,7 @@ export function normalizeTable(
           columns.balance === undefined
             ? undefined
             : row.cells[columns.balance];
-        if (balanceCell?.kind === "formula" || balanceCell?.kind === "error")
+        if (balanceCell?.kind && balanceCell.kind !== "number")
           throw new StatementError("Unverified balance cell.");
         const inline = marker[2]?.trim();
         const mapped = balanceCell?.text.trim();
@@ -413,7 +352,12 @@ export function normalizeTable(
       }
       continue;
     }
-    if (row.number < mapping.header) continue;
+    if (
+      row.number <= mapping.header ||
+      (mapping.firstRow !== undefined && row.number < mapping.firstRow) ||
+      (mapping.lastRow !== undefined && row.number > mapping.lastRow)
+    )
+      continue;
     summary.extracted++;
     try {
       const cell = (field: MappingField): Cell => {
@@ -426,6 +370,10 @@ export function normalizeTable(
         if (value?.kind === "error")
           throw new StatementError(
             "A mapped spreadsheet cell has an unsupported value.",
+          );
+        if (value?.kind === "uncertain")
+          throw new StatementError(
+            "OCR could not verify a mapped field. Exclude this row and enter it from the original statement if needed.",
           );
         return value ?? { text: "" };
       };
@@ -479,7 +427,14 @@ export function normalizeTable(
         throw new StatementError("Enter a nonzero transaction amount.");
       const direction = signedAmount < 0 ? "debit" : "credit";
       accepted.push({
-        rowId: "sheet-" + (mapping.sheet + 1) + "-row-" + row.number,
+        rowId: row.source
+          ? "page-" +
+            row.source.page +
+            "-line-" +
+            row.source.line +
+            "-" +
+            row.source.method
+          : "sheet-" + (mapping.sheet + 1) + "-row-" + row.number,
         sourceRow: row.number,
         date,
         valueDate,
@@ -499,7 +454,11 @@ export function normalizeTable(
       });
     } catch (error) {
       if (!(error instanceof StatementError)) throw error;
-      summary.rejected.push({ row: row.number, message: error.message });
+      summary.rejected.push({
+        row: row.number,
+        message: error.message,
+        source: row.source,
+      });
     }
   }
   const ordered =

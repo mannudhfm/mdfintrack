@@ -84,6 +84,12 @@ export function createApp({
     app.use("/api/v1/auth", express.json({ limit: "12kb" }), middleware.router);
     app.use("/api/v1", workspaceDataApi(auth.db, middleware, docs));
     app.post(
+      "/api/v1/imports/pdf/:id/password",
+      middleware.requireAuth,
+      middleware.csrfWrite,
+      express.json({ limit: "2kb", inflate: false }),
+    );
+    app.post(
       "/api/v1/imports/confirm",
       middleware.requireAuth,
       middleware.csrfWrite,

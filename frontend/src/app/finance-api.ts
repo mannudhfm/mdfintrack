@@ -35,7 +35,7 @@ import type {
 import type { StatementSpec } from "@/features/statement-import/statement-fixtures";
 import type {
   ExtractionSummary,
-  StatementFormat,
+  SpreadsheetFormat,
   StatementMapping,
   UploadPreview,
 } from "@/features/statement-import/upload-contract";
@@ -237,7 +237,7 @@ export const financeApi = workspaceApi.injectEndpoints({
       UploadPreview,
       {
         file: File;
-        format: StatementFormat;
+        format: SpreadsheetFormat;
         spec: StatementSpec;
       }
     >({

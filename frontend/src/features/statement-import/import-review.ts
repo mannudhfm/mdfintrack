@@ -1,3 +1,5 @@
+import { normalize } from "./statement-text.js";
+import { createCategorizer, type Suggestion } from "./categorization.js";
 import { differenceInCalendarDays, parseISO } from "date-fns";
 import { affectsAccount, remainingRefund } from "../financial/calculations.js";
 import { acceptsNewEventEntries } from "../financial/event-calculations.js";
@@ -20,6 +22,8 @@ import type {
 export type ReviewRow = ExtractedRow & {
   sourceDate?: string;
   sourceMerchant?: string;
+  suggestion?: Suggestion;
+  rememberMerchant?: boolean;
   type: TransactionType | "";
   classStatus:
     | "Matched rule"
@@ -54,12 +58,7 @@ export type Duplicate = {
   explanation?: string;
   matchId?: string;
 };
-export const normalize = (value: string) =>
-  value
-    .normalize("NFKC")
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}]+/gu, " ")
-    .trim();
+export { normalize } from "./statement-text.js";
 const normalizeReference = (value: string) =>
   value.normalize("NFKC").trim().toUpperCase();
 
@@ -79,6 +78,7 @@ export function classify(
   row: ExtractedRow,
   accountId: string,
   data: Dataset,
+  categorize = createCategorizer(data),
 ): ReviewRow {
   const base: ReviewRow = {
     ...row,
@@ -95,78 +95,34 @@ export function classify(
     selected: false,
     keepSeparate: false,
   };
-  const description = normalize(row.description),
-    merchant = normalize(row.merchant);
-  if (
-    /\b(refund|repayment|reversal|withdrawal|personal|own account|unrecognized|loan|emi)\b/.test(
-      description,
-    )
-  )
-    return base;
-  const directionType = row.direction === "debit" ? "expense" : "income";
-  const rules = data.merchantRules
-    .filter((rule) => {
-      const category = data.categories.find(({ id }) => id === rule.categoryId);
-      const sub = category?.subcategories.find(
-        ({ id }) => id === rule.subcategoryId,
-      );
-      const query = normalize(rule.match);
-      return (
-        rule.active &&
-        query &&
-        rule.direction === row.direction &&
-        (!rule.accountId || rule.accountId === accountId) &&
-        category?.type === directionType &&
-        !category.archived &&
-        category.id !== CONTRIBUTION_CATEGORY &&
-        (!rule.subcategoryId || (sub && !sub.archived)) &&
-        (rule.mode === "exact"
-          ? [merchant, description].includes(query)
-          : (" " + description + " ").includes(" " + query + " ") ||
-            (" " + merchant + " ").includes(" " + query + " "))
-      );
-    })
-    .sort(
-      (a, b) =>
-        b.priority - a.priority ||
-        Number(Boolean(b.accountId)) - Number(Boolean(a.accountId)) ||
-        Number(b.mode === "exact") - Number(a.mode === "exact") ||
-        a.id.localeCompare(b.id),
-    );
-  const rule = rules[0];
-  if (rule)
+  const suggestion = categorize(row, accountId);
+  if (suggestion.categoryId && suggestion.type) {
+    const matched =
+      suggestion.source === "User merchant rule" && !suggestion.reviewRequired;
     return {
       ...base,
-      type: directionType,
-      categoryId: rule.categoryId,
-      subcategoryId: rule.subcategoryId ?? "",
-      classStatus: "Matched rule",
-      selected: true,
+      suggestion,
+      type: suggestion.type,
+      categoryId: suggestion.categoryId,
+      subcategoryId: suggestion.subcategoryId ?? "",
+      classStatus: matched ? "Matched rule" : "Suggested category",
+      selected: matched,
     };
-  if (row.direction === "debit" && /\bamazon\b/.test(description)) {
-    const shopping = data.categories.find(
-      ({ id, archived }) => id === "category-shopping" && !archived,
-    );
-    return shopping
-      ? {
-          ...base,
-          type: "expense",
-          categoryId: shopping.id,
-          classStatus: "Suggested category",
-        }
-      : base;
   }
   if (
     row.direction === "debit" &&
-    /\b(parking|purchase|merchant)\b/.test(description)
+    /\b(parking|purchase|merchant)\b/u.test(normalize(row.description)) &&
+    suggestion.reason ===
+      "Choose the transaction type and category after checking the source."
   )
     return {
       ...base,
+      suggestion,
       type: "expense",
       categoryId: UNCATEGORIZED,
       classStatus: "Uncategorized",
     };
-  return base;
+  return { ...base, suggestion };
 }
 
 export function sourceIdentity(
@@ -197,7 +153,11 @@ export function transferSides(row: ReviewRow): [string, string] {
 
 export function allowedStatementTypes(row: ExtractedRow): TransactionType[] {
   const description = normalize(row.description);
-  if (/\b(credit card repayment|own account)\b/.test(description))
+  if (
+    /\b(credit card (?:repayment|payment|bill pay)|own account|internal transfer|self transfer)\b/.test(
+      description,
+    )
+  )
     return ["transfer"];
   if (row.direction === "credit" && /\brefund\b/.test(description))
     return ["refund"];
@@ -206,25 +166,75 @@ export function allowedStatementTypes(row: ExtractedRow): TransactionType[] {
     : ["income", "transfer", "refund"];
 }
 
-export function duplicateStatus(
-  row: ReviewRow,
+export function duplicateChecker(
   context: StatementContext,
   data: Dataset,
   peers: ReviewRow[] = [],
-): Duplicate {
-  const identity = sourceIdentity(row, context);
-  const reference = row.reference
-    ? normalizeReference(row.reference)
-    : undefined;
-  const description = normalize(row.description);
-  const merchant = normalize(row.merchant);
+) {
+  const receipts = new Map<string, { id: string; order: number }>();
+  let order = 0;
   for (const batch of data.importBatches) {
     if (batch.undoneAt) continue;
-    const receipt = batch.receipts.find(
-      (item) =>
-        item.key === identity.key ||
-        (identity.referenceKey && item.referenceKey === identity.referenceKey),
-    );
+    for (const receipt of batch.receipts) {
+      const match = { id: receipt.id, order: order++ };
+      if (!receipts.has(receipt.key)) receipts.set(receipt.key, match);
+      if (receipt.referenceKey && !receipts.has(receipt.referenceKey))
+        receipts.set(receipt.referenceKey, match);
+    }
+  }
+  const sameInstitution = data.accounts.some(
+    ({ id, institution }) =>
+      id === context.accountId &&
+      institution &&
+      normalize(institution) === normalize(context.institution),
+  );
+  const banks = new Map<string, string>();
+  const amounts = new Map<number, Transaction[]>();
+  const byId = new Map<string, ReviewRow[]>();
+  const byReference = new Map<string, ReviewRow[]>();
+  const byMovement = new Map<string, ReviewRow[]>();
+  function addTo<Key, Value>(map: Map<Key, Value[]>, key: Key, value: Value) {
+    const entries = map.get(key);
+    if (entries) entries.push(value);
+    else map.set(key, [value]);
+  }
+  const movement = (row: ReviewRow) =>
+    JSON.stringify([row.accountId, row.date, row.amount]);
+  for (const row of peers) {
+    addTo(byId, row.rowId, row);
+    if (row.reference)
+      addTo(byReference, normalizeReference(row.reference), row);
+    addTo(byMovement, movement(row), row);
+  }
+  function add(item: Transaction) {
+    addTo(amounts, item.amountInPaise, item);
+    if (
+      sameInstitution &&
+      item.accountId === context.accountId &&
+      item.source === "statement"
+    ) {
+      const ref = normalizeReference(item.externalId ?? "");
+      if (!banks.has(ref)) banks.set(ref, item.id);
+    }
+  }
+  for (const item of data.transactions) add(item);
+  function check(row: ReviewRow): Duplicate {
+    const identity = sourceIdentity(row, context);
+    const reference = row.reference
+      ? normalizeReference(row.reference)
+      : undefined;
+    const description = normalize(row.description);
+    const merchant = normalize(row.sourceMerchant ?? row.merchant);
+    const source = receipts.get(identity.key);
+    const linked = identity.referenceKey
+      ? receipts.get(identity.referenceKey)
+      : undefined;
+    const receipt =
+      source && linked
+        ? source.order < linked.order
+          ? source
+          : linked
+        : (source ?? linked);
     if (receipt)
       return {
         status: "Confirmed",
@@ -232,124 +242,113 @@ export function duplicateStatus(
           "This source row or bank reference was previously imported.",
         matchId: receipt.id,
       };
-  }
-  for (const peer of peers) {
-    if (peer === row) continue;
     if (
-      peer.rowId === row.rowId ||
+      byId.get(row.rowId)?.some((peer) => peer !== row) ||
       (reference !== undefined &&
-        peer.reference &&
-        normalizeReference(peer.reference) === reference)
+        byReference.get(reference)?.some((peer) => peer !== row))
     )
       return {
         status: "Confirmed",
         explanation: "Repeated source identity within this statement.",
       };
-  }
-  let possible: Duplicate | undefined;
-  for (const item of data.transactions) {
-    if (
-      reference !== undefined &&
-      item.source === "statement" &&
-      item.accountId === context.accountId &&
-      normalizeReference(item.externalId ?? "") === reference
-    ) {
-      const accountInstitution = data.accounts.find(
-        ({ id }) => id === item.accountId,
-      )?.institution;
+    const bankId = reference === undefined ? undefined : banks.get(reference);
+    if (bankId)
+      return {
+        status: "Confirmed",
+        explanation:
+          "Bank reference already exists for this account and institution.",
+        matchId: bankId,
+      };
+    let possible: Duplicate | undefined;
+    for (const item of amounts.get(row.amount) ?? []) {
+      if (!affectsAccount(item, row.accountId)) continue;
       if (
-        accountInstitution &&
-        normalize(accountInstitution) === normalize(context.institution)
+        row.type === "transfer" &&
+        row.counterpartId &&
+        item.type === "transfer"
+      ) {
+        const [from, to] = transferSides(row);
+        if (
+          from === item.accountId &&
+          to === item.destinationAccountId &&
+          Math.abs(
+            differenceInCalendarDays(parseISO(item.date), parseISO(row.date)),
+          ) <= 3
+        ) {
+          const opposite =
+            item.statement &&
+            item.statement.accountId !== context.accountId &&
+            item.statement.direction !== row.direction;
+          if (
+            opposite &&
+            reference !== undefined &&
+            item.statement?.reference &&
+            reference === normalizeReference(item.statement.reference)
+          )
+            return {
+              status: "Confirmed",
+              explanation:
+                "The opposite statement side already recorded this transfer with the same reference. Skip this row and use the existing transfer.",
+              matchId: item.id,
+            };
+          if (opposite || !possible)
+            possible = {
+              status: "Possible",
+              explanation: opposite
+                ? "This may be the opposite statement side of a recorded transfer. Keep it only if you verified that a separate transfer occurred."
+                : "A transfer with the same accounts and amount posted within three days.",
+              matchId: item.id,
+            };
+        }
+      }
+      const direction =
+        item.type === "expense" ||
+        (item.type === "transfer" && item.accountId === row.accountId)
+          ? "debit"
+          : "credit";
+      if (
+        item.date === row.date &&
+        direction === row.direction &&
+        (normalize(item.statement?.description ?? item.description) ===
+          description ||
+          normalize(item.merchant) === merchant)
       )
-        return {
-          status: "Confirmed",
+        possible ??= {
+          status: "Possible",
           explanation:
-            "Bank reference already exists for this account and institution.",
+            "A ledger entry shares the posting date, amount, direction, and merchant or description.",
           matchId: item.id,
         };
     }
-    if (
-      item.amountInPaise !== row.amount ||
-      !affectsAccount(item, row.accountId)
-    )
-      continue;
-    if (
-      row.type === "transfer" &&
-      row.counterpartId &&
-      item.type === "transfer"
-    ) {
-      const [from, to] = transferSides(row);
-      if (
-        from === item.accountId &&
-        to === item.destinationAccountId &&
-        Math.abs(
-          differenceInCalendarDays(parseISO(item.date), parseISO(row.date)),
-        ) <= 3
-      ) {
-        const opposite =
-          item.statement &&
-          item.statement.accountId !== context.accountId &&
-          item.statement.direction !== row.direction;
-        if (
-          opposite &&
-          reference !== undefined &&
-          item.statement?.reference &&
-          reference === normalizeReference(item.statement.reference)
-        )
-          return {
-            status: "Confirmed",
-            explanation:
-              "The opposite statement side already recorded this transfer with the same reference. Skip this row and use the existing transfer.",
-            matchId: item.id,
-          };
-        if (opposite || !possible)
-          possible = {
-            status: "Possible",
-            explanation: opposite
-              ? "This may be the opposite statement side of a recorded transfer. Keep it only if you verified that a separate transfer occurred."
-              : "A transfer with the same accounts and amount posted within three days.",
-            matchId: item.id,
-          };
-      }
-    }
-    const direction =
-      item.type === "expense" ||
-      (item.type === "transfer" && item.accountId === row.accountId)
-        ? "debit"
-        : "credit";
-    if (
-      item.date === row.date &&
-      direction === row.direction &&
-      (normalize(item.statement?.description ?? item.description) ===
-        description ||
-        normalize(item.merchant) === merchant)
-    )
-      possible ??= {
-        status: "Possible",
-        explanation:
-          "A ledger entry shares the posting date, amount, direction, and merchant or description.",
-        matchId: item.id,
-      };
+    if (possible) return possible;
+    const similar = byMovement
+      .get(movement(row))
+      ?.some(
+        (peer) =>
+          peer !== row &&
+          ((peer.direction === row.direction &&
+            normalize(peer.description) === description) ||
+            (peer.type === "transfer" &&
+              row.type === "transfer" &&
+              transferSides(peer).join("|") === transferSides(row).join("|"))),
+      );
+    return similar
+      ? {
+          status: "Possible",
+          explanation: "A similar row appears in this statement.",
+        }
+      : { status: "Unique" };
   }
-  if (possible) return possible;
-  const similar = peers.some(
-    (peer) =>
-      peer !== row &&
-      peer.accountId === row.accountId &&
-      peer.date === row.date &&
-      peer.amount === row.amount &&
-      ((peer.direction === row.direction &&
-        normalize(peer.description) === description) ||
-        (peer.type === "transfer" &&
-          row.type === "transfer" &&
-          transferSides(peer).join("|") === transferSides(row).join("|"))),
-  );
-  return similar
-    ? {
-        status: "Possible",
-        explanation: "A similar row appears in this statement.",
-      }
-    : { status: "Unique" };
+  return { check, add };
+}
+
+export function duplicateStatus(
+  row: ReviewRow,
+  context: StatementContext,
+  data: Dataset,
+  peers: ReviewRow[] = [],
+) {
+  return duplicateChecker(context, data, peers).check(row);
 }
 
 export function rowIssue(row: ReviewRow, data: Dataset): string {
@@ -426,17 +425,17 @@ export function makeReview(
   data: Dataset,
 ) {
   const context = { ...spec, key: extraction.key, name: extraction.name };
+  const categorize = createCategorizer(data);
   const rows = extraction.rows.map((row) =>
-    classify(row, spec.accountId, data),
+    classify(row, spec.accountId, data, categorize),
   );
+  const { check } = duplicateChecker(context, data, rows);
   return {
     context,
     rows: rows.map((row) => ({
       ...row,
       selected:
-        row.selected &&
-        duplicateStatus(row, context, data, rows).status === "Unique" &&
-        !rowIssue(row, data),
+        row.selected && check(row).status === "Unique" && !rowIssue(row, data),
     })),
   };
 }

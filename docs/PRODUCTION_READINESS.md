@@ -25,10 +25,20 @@ npm.cmd run db:deploy --prefix backend
 npm.cmd run db:status --prefix backend
 ```
 
+### First account and registration errors
+
+Open **Create account** on the deployed frontend to create the first user and workspace. A fresh production database has no sign-in credentials. Successful registration starts a session immediately.
+
+If registration returns HTTP 500, use the response's `error.requestId` to locate the corresponding application log. Readiness only executes `SELECT 1`. Registration also needs the migrated application tables and write permissions for the runtime role. Run `db:status` from the reviewed production job to verify migration history. If migrations are current, check the application table privileges for the role in `DATABASE_URL`.
+
+The backend can log recognized database codes alongside the request ID. `42P01` or `P2021` indicates a missing table, `42501` indicates insufficient privileges, and `P2028` indicates a transaction error. Share the request ID and these codes when investigating. Keep database URLs, passwords, cookies, and CSRF tokens private.
+
 ## Operational acceptance
 
 - [ ] Point the process monitor at `/api/v1/health` and the traffic router at `/api/v1/ready`. Check readiness recovery and graceful shutdown on the intended host.
 - [ ] Connect structured error monitoring using request IDs. Confirm filtering for session material, secrets, and financial values before sending logs to a service.
 - [ ] Review residual security findings and large-ledger performance against the intended usage. Confirm intentionally scoped browser coverage and test Safari and representative devices when available.
 - [ ] Route a statement workflow to the same API process from upload through confirmation. Validate worker memory, upload saturation, and timeouts under expected demand. Document the supported generic formats and require sanitized fixtures before claiming support for particular bank layouts. [Statement import](STATEMENT_IMPORT.md)
+- [ ] Verify the PDF child with the pinned native Canvas binary and local OCR assets on the target host. Measure combined API and worker RSS and CPU under realistic OCR load before certifying a 512 MiB deployment. Run the worker with a restricted service identity, network egress controls, and host resource limits. [PDF measurements](PERFORMANCE.md#pdf-extraction)
+- [ ] Verify representative bank layouts, low-quality scans, real Safari, and physical-device interactions. Keep the 10 MiB restore cap and process-local draft and throttling behavior in the operating limits until a separately approved deployment design addresses them. Any external provider activation requires its own approval, consent, and spend-control verification. [Bank compatibility](STATEMENT_IMPORT.md#bank-compatibility)
 - [ ] Sign off on deployment, rollback, and recovery ownership. [Security review](SECURITY_REVIEW.md)

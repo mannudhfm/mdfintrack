@@ -75,7 +75,7 @@ const security = createSlice({
   },
 });
 export const securityReducer = security.reducer;
-export const { sessionBoundary } = security.actions;
+export const { sessionBoundary, csrfReceived } = security.actions;
 
 const details = z.object({
   error: z.object({

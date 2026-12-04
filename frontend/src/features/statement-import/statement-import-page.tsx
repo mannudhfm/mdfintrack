@@ -269,6 +269,7 @@ export function StatementImportPage() {
             rowId: row.rowId,
             selected: true,
             keepSeparate: row.keepSeparate,
+            rememberMerchant: row.rememberMerchant,
             date: previewId ? undefined : row.date,
             merchant: row.merchant,
             description: previewId ? undefined : row.description,

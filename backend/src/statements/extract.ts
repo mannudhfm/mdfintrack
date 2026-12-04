@@ -1,9 +1,9 @@
 import { Worker } from "node:worker_threads";
-import type { StatementFormat } from "../../../frontend/src/features/statement-import/upload-contract.js";
+import type { SpreadsheetFormat } from "../../../frontend/src/features/statement-import/upload-contract.js";
 import { StatementError, type Table } from "./table.js";
 
 export function extractStatement(
-  format: StatementFormat,
+  format: SpreadsheetFormat,
   raw: Buffer,
   signal?: AbortSignal,
   timeoutMs = 7000,

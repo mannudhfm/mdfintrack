@@ -45,9 +45,11 @@ function zip(parts: Record<string, string | Buffer>) {
 export function workbook({
   epoch1904 = false,
   extra = {},
+  movements,
 }: {
   epoch1904?: boolean;
   extra?: Record<string, string | Buffer>;
+  movements?: string[][];
 } = {}) {
   const excelDate =
     (Date.UTC(2026, 10, 13) -
@@ -68,9 +70,24 @@ export function workbook({
       `<row r="1">${cell("A1", "Synthetic worksheet")}</row>`,
     ),
     "xl/worksheets/sheet2.xml": sheet(
-      `<row r="1">${cell("A1", "Synthetic data")}</row><row r="3">${cell("A3", "When")}${cell("B3", "What")}${cell("C3", "Out")}</row>` +
-        `<row r="4"><c r="A4"><v>${excelDate}</v></c><c r="B4" t="s"><v>0</v></c><c r="C4"><v>12.34</v></c></row>` +
-        `<row r="5">${cell("A5", "14 Nov 2026")}${cell("B5", "Fictional formula")}<c r="C5"><f>1+1</f><v>2</v></c></row>`,
+      movements
+        ? movements
+            .map(
+              (columns, index) =>
+                '<row r="' +
+                (index + 1) +
+                '">' +
+                columns
+                  .map((value, column) =>
+                    cell(String.fromCharCode(65 + column) + (index + 1), value),
+                  )
+                  .join("") +
+                "</row>",
+            )
+            .join("")
+        : `<row r="1">${cell("A1", "Synthetic data")}</row><row r="3">${cell("A3", "When")}${cell("B3", "What")}${cell("C3", "Out")}</row>` +
+            `<row r="4"><c r="A4"><v>${excelDate}</v></c><c r="B4" t="s"><v>0</v></c><c r="C4"><v>12.34</v></c></row>` +
+            `<row r="5">${cell("A5", "14 Nov 2026")}${cell("B5", "Fictional formula")}<c r="C5"><f>1+1</f><v>2</v></c></row>`,
     ),
     "xl/sharedStrings.xml":
       '<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><si><t>Synthetic shop</t></si></sst>',

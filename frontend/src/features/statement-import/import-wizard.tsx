@@ -22,7 +22,7 @@ import {
 import { inr } from "@/utils/format";
 import {
   accountCompatible,
-  duplicateStatus,
+  duplicateChecker,
   makeReview,
   rowIssue,
   specIssue,
@@ -37,10 +37,13 @@ import { ExtractionIssues, MappingForm } from "./file-mapping";
 import {
   STATEMENT_MAX_BYTES,
   type ExtractionSummary,
+  type PdfJobStatus,
   type StatementFormat,
   type StatementMapping,
   type UploadPreview,
 } from "./upload-contract";
+import { cancelPdf, pdfStatus, unlockPdf, uploadPdf } from "./pdf-request";
+import { PdfPasswordDialog } from "./pdf-password-dialog";
 import {
   demoExtractor,
   fixtures,
@@ -115,6 +118,9 @@ export function ImportWizard({
   const [discard, setDiscard] = useState(false);
   const [commitId, setCommitId] = useState<string>();
   const [processing, setProcessing] = useState(false);
+  const [pdf, setPdf] = useState<PdfJobStatus>();
+  const [passwordIssue, setPasswordIssue] = useState("");
+  const pdfId = useRef<string | undefined>(undefined);
   const busy = useRef(false);
   const extraction = useRef<AbortController | null>(null);
   const filePicker = useRef<HTMLInputElement>(null);
@@ -136,7 +142,13 @@ export function ImportWizard({
       e.returnValue = "";
     }
   });
-  useEffect(() => () => extraction.current?.abort(), []);
+  useEffect(
+    () => () => {
+      extraction.current?.abort();
+      if (pdfId.current) void cancelPdf(store, pdfId.current);
+    },
+    [store],
+  );
   useEffect(() => {
     if (step !== previousStep.current) {
       previousStep.current = step;
@@ -148,18 +160,18 @@ export function ImportWizard({
     if (!file) return;
     const format = file.name.split(".").at(-1)?.toLowerCase();
     const error = real
-      ? format === "pdf"
-        ? "Real PDF extraction is planned for a later phase. Choose a CSV or XLSX statement."
-        : format !== "csv" && format !== "xlsx"
-          ? "Choose a CSV or XLSX statement."
-          : file.size === 0
-            ? "The selected file is empty."
-            : file.size > STATEMENT_MAX_BYTES
-              ? "The selected file exceeds 4 MiB."
-              : ""
+      ? format !== "csv" && format !== "xlsx" && format !== "pdf"
+        ? "Choose a PDF, CSV, or XLSX statement."
+        : file.size === 0
+          ? "The selected file is empty."
+          : file.size > STATEMENT_MAX_BYTES
+            ? "The selected file exceeds 4 MiB."
+            : ""
       : validateFileMetadata({ name: file.name, size: file.size });
     setSelectedFile(
-      real && !error && (format === "csv" || format === "xlsx")
+      real &&
+        !error &&
+        (format === "csv" || format === "xlsx" || format === "pdf")
         ? { body: file, format }
         : undefined,
     );
@@ -179,7 +191,11 @@ export function ImportWizard({
   }
   function reset() {
     extraction.current?.abort();
-    if (uploaded && authenticated) void discardFile(uploaded.uploadId);
+    if (pdfId.current) void cancelPdf(store, pdfId.current);
+    else if (uploaded && authenticated) void discardFile(uploaded.uploadId);
+    pdfId.current = undefined;
+    setPdf(undefined);
+    setPasswordIssue("");
     setSelectedFile(undefined);
     setUploaded(undefined);
     setMapping(undefined);
@@ -197,6 +213,52 @@ export function ImportWizard({
     setProcessing(false);
     busy.current = false;
   }
+  async function trackPdf(initial: PdfJobStatus, signal: AbortSignal) {
+    let status = initial;
+    pdfId.current = initial.id;
+    while (!signal.aborted) {
+      setPdf(status);
+      if (status.state === "ready") {
+        setUploaded(status.preview);
+        setMapping(status.preview.sheets[0]?.mapping);
+        setSelectedFile(undefined);
+        return;
+      }
+      if (status.state === "failed") {
+        setResult({ state: "failed", message: status.issue });
+        return;
+      }
+      if (status.state === "password") return;
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 550));
+      if (signal.aborted) return;
+      status = await pdfStatus(store, initial.id, signal);
+    }
+    void cancelPdf(store, initial.id);
+  }
+  async function submitPdfPassword(password: string) {
+    const signal = extraction.current?.signal;
+    const id = pdfId.current;
+    if (!id || !signal || processing) return;
+    setPasswordIssue("");
+    setProcessing(true);
+    let unlocked = false;
+    try {
+      const status = await unlockPdf(store, id, password, signal);
+      unlocked = true;
+      await trackPdf(status, signal);
+    } catch (error) {
+      if (!signal.aborted) {
+        const message =
+          error instanceof Error ? error.message : "Could not unlock this PDF.";
+        if (unlocked) {
+          setPdf(undefined);
+          setResult({ state: "failed", message });
+        } else setPasswordIssue(message);
+      }
+    } finally {
+      if (!signal.aborted) setProcessing(false);
+    }
+  }
   async function start() {
     const error = specIssue(spec, data);
     if (error) {
@@ -204,7 +266,7 @@ export function ImportWizard({
       return;
     }
     if (real && authenticated && !file) {
-      setFileIssue("Choose a CSV or XLSX statement first.");
+      setFileIssue("Choose a PDF, CSV, or XLSX statement first.");
       return;
     }
     extraction.current?.abort();
@@ -215,7 +277,28 @@ export function ImportWizard({
     setProcessing(true);
     setStep(1);
     if (real && authenticated && file) {
-      const uploading = upload({ ...file, file: file.body, spec });
+      if (file.format === "pdf") {
+        setPdf(undefined);
+        try {
+          await trackPdf(
+            await uploadPdf(store, file.body, spec, controller.signal),
+            controller.signal,
+          );
+        } catch (error) {
+          if (!controller.signal.aborted)
+            setResult({
+              state: "failed",
+              message:
+                error instanceof Error
+                  ? error.message
+                  : "Could not extract this PDF.",
+            });
+        } finally {
+          if (!controller.signal.aborted) setProcessing(false);
+        }
+        return;
+      }
+      const uploading = upload({ format: file.format, file: file.body, spec });
       const abort = () => uploading.abort();
       controller.signal.addEventListener("abort", abort, { once: true });
       try {
@@ -326,7 +409,7 @@ export function ImportWizard({
         setRows(
           data.rows.map((row) => {
             const previous = edits.get(row.rowId);
-            if (!previous) return row;
+            if (!previous || previous.classStatus !== "Reviewed") return row;
             const candidate = { ...row, ...previous, duplicate: row.duplicate };
             return {
               ...candidate,
@@ -366,11 +449,10 @@ export function ImportWizard({
     : [];
   const index = indexById([...data.transactions, ...selectedTransactions]);
   const summary = summarizeLedger(selectedTransactions, index);
-  const skipped = context
+  const duplicates = context && duplicateChecker(context, data, rows);
+  const skipped = duplicates
     ? rows.filter(
-        (row) =>
-          !row.selected &&
-          duplicateStatus(row, context, data, rows).status !== "Unique",
+        (row) => !row.selected && duplicates.check(row).status !== "Unique",
       ).length
     : 0;
   async function confirm() {
@@ -395,7 +477,10 @@ export function ImportWizard({
     }
     setIssue("");
     if (uploaded) {
-      void discardFile(uploaded.uploadId);
+      if (pdfId.current) void cancelPdf(store, pdfId.current);
+      else void discardFile(uploaded.uploadId);
+      pdfId.current = undefined;
+      setPdf(undefined);
       setUploaded(undefined);
     }
     setStep(5);
@@ -419,7 +504,7 @@ export function ImportWizard({
           <ShieldCheck size={15} />{" "}
           {authenticated
             ? real
-              ? "CSV / XLSX"
+              ? "PDF / CSV / XLSX"
               : "Synthetic fixtures"
             : "Demo Mode"}
         </span>
@@ -454,7 +539,7 @@ export function ImportWizard({
                   setReal(true);
                 }}
               >
-                Upload CSV or XLSX
+                Upload PDF, CSV or XLSX
               </Button>
               <Button
                 aria-pressed={!real}
@@ -474,7 +559,7 @@ export function ImportWizard({
               </h2>
               <p>
                 {real
-                  ? "Upload an INR CSV or XLSX statement, up to 4 MiB. Review and confirm selected rows before posting."
+                  ? "Upload an INR statement up to 4 MiB. PDFs can contain up to 20 pages. Review selected rows before posting."
                   : "Simulated extraction uses the selected fixture. PDF, CSV, and XLSX selection checks format and size only. Use fictional data."}
               </p>
             </div>
@@ -581,14 +666,14 @@ export function ImportWizard({
             </strong>
             <small>
               {real
-                ? "CSV or XLSX up to 4 MiB. The upload is parsed in memory."
+                ? "PDF, CSV or XLSX up to 4 MiB. Scanned PDFs use English OCR."
                 : "PDF, CSV, or XLSX up to 10 MB. The file contents stay untouched."}
             </small>
             <input
               ref={filePicker}
               aria-label={real ? "Select statement file" : "Select demo file"}
               type="file"
-              accept={real ? ".csv,.xlsx" : ".pdf,.csv,.xlsx"}
+              accept=".pdf,.csv,.xlsx"
               hidden
               onChange={(e) => {
                 setFile(e.target.files?.[0]);
@@ -649,11 +734,33 @@ export function ImportWizard({
           </div>
           {processing ? (
             <>
-              <progress aria-label="Statement extraction in progress" />
+              <progress
+                aria-label="Statement extraction in progress"
+                max={
+                  pdf?.state === "extracting" && pdf.pages
+                    ? pdf.pages
+                    : undefined
+                }
+                value={
+                  pdf?.state === "extracting" && pdf.pages
+                    ? Math.max(0, pdf.page - 1)
+                    : undefined
+                }
+              />
               <p role="status">
-                {real
-                  ? "Reading or validating statement rows…"
-                  : "Generating fictional statement rows…"}
+                {pdf?.state === "extracting" && pdf.pages
+                  ? pdf.stage === "layout"
+                    ? "Reconstructing the statement table…"
+                    : (pdf.stage === "ocr"
+                        ? "Running OCR on page "
+                        : "Reading PDF page ") +
+                      pdf.page +
+                      " of " +
+                      pdf.pages +
+                      "."
+                  : real
+                    ? "Reading or validating statement rows…"
+                    : "Generating fictional statement rows…"}
               </p>
             </>
           ) : (
@@ -664,6 +771,16 @@ export function ImportWizard({
                   " rows available."
                 : result?.message}
             </p>
+          )}
+          {pdf?.state === "password" && (
+            <PdfPasswordDialog
+              incorrect={pdf.incorrect}
+              attemptsLeft={pdf.attemptsLeft}
+              pending={processing}
+              issue={passwordIssue}
+              cancel={reset}
+              unlock={(password) => void submitPdfPassword(password)}
+            />
           )}
           {real && uploaded && mapping && (
             <MappingForm
@@ -689,7 +806,9 @@ export function ImportWizard({
                 else move(0);
               }}
             >
-              Back
+              {processing && file?.format === "pdf"
+                ? "Cancel extraction"
+                : "Back"}
             </Button>
             {result?.state === "completed" && !previewStale && (
               <Button variant="primary" onClick={() => move(2)}>
@@ -823,7 +942,7 @@ export function ImportWizard({
           )}
           <div className="finance-actions">
             <Button onClick={() => move(3)}>Back to review</Button>
-            {context.previewId && (issue || previewStale) && (
+            {context.previewId && (
               <Button onClick={() => move(1)}>Review statement again</Button>
             )}
             <Button
@@ -878,7 +997,7 @@ export function ImportWizard({
         </div>
       )}
       {history}
-      {rules && <MerchantRules onClose={() => setRules(false)} />}
+      {rules && <MerchantRules rows={rows} onClose={() => setRules(false)} />}
       {(discard || blocker.state === "blocked") && (
         <ConfirmAction
           title="Discard unfinished import?"

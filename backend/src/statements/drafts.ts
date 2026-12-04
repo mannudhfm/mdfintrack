@@ -6,6 +6,7 @@ import type {
 } from "../../../frontend/src/features/statement-import/statement-fixtures.js";
 import type {
   ExtractionSummary,
+  PdfLayout,
   StatementFormat,
 } from "../../../frontend/src/features/statement-import/upload-contract.js";
 import type { Table } from "./table.js";
@@ -23,6 +24,7 @@ type Draft = Owner & {
   format: StatementFormat;
   digest: string;
   tables: Table[];
+  pdf?: PdfLayout;
   review?: Review;
   timer: NodeJS.Timeout;
   expiresAt: number;

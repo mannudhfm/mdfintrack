@@ -5,15 +5,18 @@ import {
   summarizeLedger,
 } from "../financial/calculations.js";
 import { datasetIssue } from "../financial/integrity.js";
+import { statementMerchant } from "./merchant-normalization.js";
+import { normalize } from "./statement-text.js";
 import {
   importBatchSchema,
   transactionSchema,
   type Dataset,
   type ImportBatch,
+  type MerchantRule,
   type Transaction,
 } from "../financial/model.js";
 import {
-  duplicateStatus,
+  duplicateChecker,
   rowIssue,
   sourceIdentity,
   specIssue,
@@ -39,13 +42,23 @@ export function prepareImport(
     return "The extraction contains repeated source row IDs. Start a new extraction.";
   const imported: Transaction[] = [];
   const receipts: ImportBatch["receipts"] = [];
+  const rules = new Map(data.merchantRules.map((rule) => [rule.id, rule]));
+  const remembered = new Map<string, MerchantRule>();
+  const indexedRules = new Map<string, MerchantRule[]>();
+  for (const rule of rules.values()) {
+    if (!rule.accountId || rule.mode !== "exact") continue;
+    const key =
+      rule.accountId + "\0" + rule.direction + "\0" + normalize(rule.match);
+    const existing = indexedRules.get(key) ?? [];
+    existing.push(rule);
+    indexedRules.set(key, existing);
+  }
+  const duplicates = duplicateChecker(context, data, rows);
+  const skippedDuplicates = rows.filter(
+    (row) => !row.selected && duplicates.check(row).status !== "Unique",
+  ).length;
   for (const row of selected) {
-    const duplicate = duplicateStatus(
-      row,
-      context,
-      { ...data, transactions: [...data.transactions, ...imported] },
-      rows,
-    );
+    const duplicate = duplicates.check(row);
     if (duplicate.status === "Confirmed")
       return row.merchant + ": " + duplicate.explanation;
     if (duplicate.status === "Possible" && !row.keepSeparate)
@@ -67,7 +80,45 @@ export function prepareImport(
       return (
         row.merchant + ": extracted details or source metadata are invalid."
       );
+    if (row.rememberMerchant) {
+      const identity = statementMerchant(row);
+      if (
+        (row.type !== "expense" && row.type !== "income") ||
+        identity.personalAddress ||
+        !identity.key ||
+        identity.key.length > 80
+      )
+        return "Remember preferences only for a clearly identified merchant and ordinary transaction.";
+      const key = row.accountId + "\0" + row.direction + "\0" + identity.key;
+      const previous = remembered.get(key);
+      if (
+        previous &&
+        (previous.categoryId !== row.categoryId ||
+          (previous.subcategoryId ?? "") !== row.subcategoryId)
+      )
+        return "Choose one preference per merchant, account, and direction.";
+      const existing = indexedRules.get(key) ?? [];
+      if (existing.length > 1)
+        return "Resolve the overlapping exact merchant rules before remembering this preference.";
+      const rule: MerchantRule = {
+        id:
+          previous?.id ??
+          existing[0]?.id ??
+          batchId + "-rule-" + imported.length,
+        priority: existing[0]?.priority ?? 50,
+        mode: "exact",
+        active: true,
+        match: identity.key,
+        direction: row.direction,
+        accountId: row.accountId,
+        categoryId: row.categoryId,
+        subcategoryId: row.subcategoryId || undefined,
+      };
+      remembered.set(key, rule);
+      rules.set(rule.id, rule);
+    }
     imported.push(parsed.data);
+    duplicates.add(parsed.data);
     receipts.push({
       id: parsed.data.id,
       ...sourceIdentity(row, context),
@@ -85,11 +136,7 @@ export function prepareImport(
     importedAt,
     extracted: rows.length,
     receipts,
-    skippedDuplicates: rows.filter(
-      (row) =>
-        !row.selected &&
-        duplicateStatus(row, context, data, rows).status !== "Unique",
-    ).length,
+    skippedDuplicates,
   });
   if (!batch.success)
     return "Import date, statement identity, or batch counts are invalid.";
@@ -97,6 +144,7 @@ export function prepareImport(
     ...data,
     transactions: [...data.transactions, ...imported],
     importBatches: [...data.importBatches, batch.data],
+    merchantRules: [...rules.values()],
   };
   return (
     datasetIssue(next) ?? {

@@ -68,4 +68,22 @@ Review authentication, CSRF, authorization, backup limits, and private-cache han
 - **6B.** Validate authorized binary uploads with bounded parser workers. Bind previews to the active session, workspace, account, and revision. Reuse the workspace lock, ledger commands, idempotency, and undo.
 - **6C.** Parse generic CSV and XLSX, detect or manually map headers, normalize integer paise, reconcile balances, and review duplicates before posting. Exercise fictional fixtures through parsing, PostgreSQL, and the signed-in wizard. [Statement import](STATEMENT_IMPORT.md)
 
-Further phases, bank-specific profiles, PDF and OCR, and a replacement for bounded JSON restore require approval.
+## Phase 6D–6F
+
+- **6D.** Extract positioned PDF text in a bounded process and reuse the signed-in statement mapping, reconciling and posting workflow. Preserve source locations and provide a generic PDF profile.
+- **6E.** Support user-supplied PDF passwords with private jobs, bounded retries, and no persistent password storage.
+- **6F.** Run local English OCR on scanned pages. Flag uncertain fields, require source review and acknowledgment, and retain the existing financial tests and write path. [Statement import](STATEMENT_IMPORT.md)
+
+## Phase 6F.1 and Phase 6G–6I
+
+- **6F.1.** Reproduce browser and PostgreSQL verification failures with guarded local fixtures. Verify focus entry and return in the inline account editor, inspect browser bootstrap failures, and run the isolated database suites without competing browser load.
+- **6G.** Normalize merchant identities, explain deterministic suggestions, preserve explicit selections, and learn an exact preference in the same transaction as a confirmed statement row.
+- **6H.** Define the disabled optional provider gateway with category validation, consent, bounded batches, deadlines, and request counters. Exercise the contract with fictional data.
+- **6I.** Verify all generic import formats, measure labeled extraction and categorization, and document compatibility and release gates. [Categorization](CATEGORIZATION.md) · [Statement import](STATEMENT_IMPORT.md)
+
+### Proposed Phase 7
+
+1. Approve the supported-format policy and deployment topology. Validate API and OCR load under explicit memory limits and decide how to coordinate drafts and rate limits across instances.
+2. Provision a staging environment with separate runtime, migration, and recovery access. Verify HTTPS, same-origin routing, readiness alerts, restore drills, and rollback. Use fictional data through staging validation.
+3. Verify real Safari and physical devices. Confirm sanitized bank layouts and test the recovery path above the 10 MiB in-app backup limit.
+4. Approve rollout, monitoring thresholds, and recovery ownership before deploying. Any paid or external categorization provider requires a separate privacy and cost approval.

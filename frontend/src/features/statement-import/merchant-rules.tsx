@@ -1,4 +1,7 @@
-import { useState, type FormEvent } from "react";
+import { useMemo, useState, type FormEvent } from "react";
+import { createCategorizer } from "./categorization";
+import type { ReviewRow } from "./import-review";
+import { normalize } from "./statement-text";
 import { nanoid } from "@reduxjs/toolkit";
 import { useAppSelector, useFinancialCommand } from "@/app/store";
 import { FinanceDialog } from "@/components/common/finance-ui";
@@ -175,7 +178,13 @@ function RuleForm({
   );
 }
 
-export function MerchantRules({ onClose }: { onClose: () => void }) {
+export function MerchantRules({
+  onClose,
+  rows = [],
+}: {
+  onClose: () => void;
+  rows?: ReviewRow[];
+}) {
   const data = useAppSelector((state) => state.financial.data),
     run = useFinancialCommand();
   const [editing, setEditing] = useState<MerchantRule | "new">();
@@ -183,6 +192,16 @@ export function MerchantRules({ onClose }: { onClose: () => void }) {
   const rules = [...data.merchantRules].sort(
     (a, b) => b.priority - a.priority || a.match.localeCompare(b.match),
   );
+  const matches = useMemo(() => {
+    const counts = new Map<string, number>();
+    if (!rows.length) return counts;
+    const categorize = createCategorizer(data);
+    for (const row of rows) {
+      const id = categorize(row, row.accountId).ruleId;
+      if (id) counts.set(id, (counts.get(id) ?? 0) + 1);
+    }
+    return counts;
+  }, [data, rows]);
   return (
     <FinanceDialog
       title="Manage merchant rules"
@@ -228,7 +247,32 @@ export function MerchantRules({ onClose }: { onClose: () => void }) {
               const sub = category?.subcategories.find(
                 ({ id }) => id === rule.subcategoryId,
               );
-              const usable = !category?.archived && !sub?.archived;
+              const usable =
+                category &&
+                !category.archived &&
+                (!rule.subcategoryId || (sub && !sub.archived));
+              const label = normalize(rule.match);
+              const overlapping = rules.filter(
+                (other) =>
+                  other.id !== rule.id &&
+                  other.active &&
+                  rule.active &&
+                  other.direction === rule.direction &&
+                  (!other.accountId ||
+                    !rule.accountId ||
+                    other.accountId === rule.accountId) &&
+                  (normalize(other.match) === label ||
+                    (other.mode === "contains" &&
+                      (" " + label + " ").includes(
+                        " " + normalize(other.match) + " ",
+                      )) ||
+                    (rule.mode === "contains" &&
+                      (" " + normalize(other.match) + " ").includes(
+                        " " + label + " ",
+                      ))) &&
+                  (other.categoryId !== rule.categoryId ||
+                    other.subcategoryId !== rule.subcategoryId),
+              );
               return (
                 <div className="event-data-row" key={rule.id}>
                   <div className="finance-grow">
@@ -237,6 +281,17 @@ export function MerchantRules({ onClose }: { onClose: () => void }) {
                       {rule.mode} · {rule.direction} · {category?.name}
                       {sub ? " / " + sub.name : ""} · Priority {rule.priority}
                     </small>
+                    {rows.length > 0 && (
+                      <small>
+                        {matches.get(rule.id) ?? 0} matching rows in this draft
+                      </small>
+                    )}
+                    {overlapping.length > 0 && (
+                      <small>
+                        Conflicts with{" "}
+                        {overlapping.map(({ match }) => match).join(", ")}.
+                      </small>
+                    )}
                   </div>
                   <span className="finance-tag">
                     {!usable

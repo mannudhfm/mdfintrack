@@ -1,3 +1,4 @@
+import { pdfSourceLabel } from "@/features/statement-import/source-location";
 import { useAppSelector } from "@/app/store";
 import {
   FinanceDialog,
@@ -66,7 +67,9 @@ export function TransactionDetails({
           ? "CSV statement import"
           : row.statement?.statementKey.startsWith("xlsx:")
             ? "XLSX statement import"
-            : "Demo statement import",
+            : row.statement?.statementKey.startsWith("pdf:")
+              ? "PDF statement import"
+              : "Demo statement import",
       }[row.source],
     ],
     ["Category", category?.name ?? "—"],
@@ -97,6 +100,8 @@ export function TransactionDetails({
       ["Original statement description", row.statement.description],
       ["Import batch", row.statement.batchId],
     );
+  const pdfSource = row.statement && pdfSourceLabel(row.statement.rowId);
+  if (pdfSource) facts.push(["Statement location", pdfSource]);
   if (row.type === "refund" && expense)
     facts.push([
       "Original expense",

@@ -4,13 +4,15 @@ MD FinTrack is a personal finance tracker for Indian households. Phase 4 adds bu
 
 MD FinTrack offers a signed-in PostgreSQL workspace and a separate browser-local demo. See [local development](docs/LOCAL_DEVELOPMENT.md), the [REST API](docs/API.md), and the [database schema and ERD](docs/DATABASE_SCHEMA.md).
 
-Signed-in workspaces can map and review generic INR CSV and XLSX statements before posting. The demo continues to use fictional fixtures. [Statement import walkthrough](docs/STATEMENT_IMPORT.md)
+Signed-in workspaces can map and review generic INR PDF, CSV, and XLSX statements before posting. The PDF importer can unlock a statement with its user password and read scanned English pages locally. The demo uses fictional fixtures. [Statement import walkthrough](docs/STATEMENT_IMPORT.md)
+
+Statement review explains category suggestions using workspace rules, consistent manual history, and a local merchant dictionary. Users can accept or override suggestions and remember preferences when they post a reviewed row. [Categorization walkthrough](docs/CATEGORIZATION.md)
 
 The [security review](docs/SECURITY_REVIEW.md), [performance results](docs/PERFORMANCE.md), [recovery guide](docs/RECOVERY.md), and [production checklist](docs/PRODUCTION_READINESS.md) cover release verification and operating limits.
 
 ## Local development
 
-Use Node.js 22.12 or newer from a supported LTS line and npm. In Windows PowerShell, the `npm.cmd` shim works with the default restrictive execution policy.
+Use Node.js 22.13 or newer from a supported LTS line and npm. In Windows PowerShell, the `npm.cmd` shim works with the default restrictive execution policy.
 
 Start PostgreSQL and the backend using the [full-stack startup instructions](docs/LOCAL_DEVELOPMENT.md). Run `npm.cmd run dev --prefix frontend` in a separate terminal, then open `http://127.0.0.1:5173`. Sign in, register an empty workspace, or choose **Explore demo**. Direct demo access is available at `/demo`.
 

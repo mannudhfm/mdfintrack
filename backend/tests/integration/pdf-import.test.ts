@@ -1,0 +1,425 @@
+import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
+import request from "supertest";
+import { afterEach, beforeEach, expect, it } from "vitest";
+import { createDemoDataset } from "../../../frontend/src/features/financial/seed.js";
+import type {
+  PdfJobStatus,
+  UploadPreview,
+} from "../../../frontend/src/features/statement-import/upload-contract.js";
+import { createApiFixture, demoPassword, origin } from "../support/api.js";
+import { api, asset, write, type Member } from "../support/finance.js";
+import {
+  fictionalPdfPassword,
+  pdfStatement,
+} from "../support/pdf-statements.js";
+import { workbook } from "../support/statements.js";
+
+let suite: ReturnType<typeof createApiFixture>;
+beforeEach(async () => {
+  suite = createApiFixture();
+  await suite.verify();
+});
+afterEach(async () => suite.close());
+const jobs = api + "/imports/pdf";
+const query = {
+  accountId: "bank",
+  institution: "Fixture Bank",
+  period: "2026-11",
+  type: "bank",
+};
+const start = (member: Member, file: Buffer) =>
+  member.agent
+    .post(jobs)
+    .query(query)
+    .set("Origin", origin)
+    .set("X-CSRF-Token", member.csrf)
+    .type("application/octet-stream")
+    .send(file);
+
+async function status(member: Member, id: string) {
+  for (let count = 0; count < 100; count++) {
+    const response = await member.agent.get(jobs + "/" + id).expect(200);
+    const result = response.body as PdfJobStatus;
+    if (result.state !== "extracting") return result;
+    await delay(250);
+  }
+  throw new Error("PDF test job did not complete.");
+}
+
+const unlock = (member: Member, id: string, password: string) =>
+  member.agent
+    .post(jobs + "/" + id + "/password")
+    .set("Origin", origin)
+    .set("X-CSRF-Token", member.csrf)
+    .send({ password });
+const remove = (member: Member, id: string) =>
+  member.agent
+    .delete(jobs + "/" + id)
+    .set("Origin", origin)
+    .set("X-CSRF-Token", member.csrf);
+
+async function createOwner() {
+  const owner = await suite.register();
+  await write(owner, "post", "/accounts", asset("bank", 25_000)).expect(201);
+  return owner;
+}
+
+const review = (owner: Member, preview: UploadPreview) =>
+  write(
+    owner,
+    "post",
+    "/imports/extract/" + preview.uploadId + "/review",
+    preview.sheets[0]!.mapping,
+  );
+
+it(
+  "protects encrypted jobs against cross-workspace and same-workspace session access and retries deliberately",
+  { timeout: 100_000 },
+  async () => {
+    const owner = await createOwner();
+    const other = await suite.register();
+    const file = await pdfStatement({ password: fictionalPdfPassword });
+    await request(suite.app)
+      .post(jobs)
+      .query(query)
+      .type("application/octet-stream")
+      .send(file)
+      .expect(401);
+    await start(owner, Buffer.from("not a PDF")).expect(422);
+    const { id } = (await start(owner, file).expect(202)).body as {
+      id: string;
+    };
+    await start(owner, file).expect(429);
+    await other.agent.get(jobs + "/" + id).expect(404);
+    await unlock(other, id, fictionalPdfPassword).expect(404);
+    const otherSession = request.agent(suite.app);
+    const token = (await otherSession.get(api + "/auth/csrf").expect(200)).body
+      .csrfToken;
+    await otherSession
+      .post(api + "/auth/login")
+      .set("Origin", origin)
+      .set("X-CSRF-Token", token)
+      .send({ email: owner.email, password: demoPassword })
+      .expect(200);
+    await otherSession.get(jobs + "/" + id).expect(404);
+    expect(await status(owner, id)).toMatchObject({
+      state: "password",
+      incorrect: false,
+      attemptsLeft: 3,
+    });
+    await unlock(owner, id, "wrong fictitious password").expect(202);
+    expect(await status(owner, id)).toMatchObject({
+      state: "password",
+      incorrect: true,
+      attemptsLeft: 2,
+    });
+    await unlock(owner, id, fictionalPdfPassword).expect(202);
+    const ready = await status(owner, id);
+    expect(ready).toMatchObject({ state: "ready" });
+    if (ready.state !== "ready") throw new Error(JSON.stringify(ready));
+    await review(other, ready.preview).expect(404);
+    await remove(owner, id).expect(204);
+    await owner.agent.get(jobs + "/" + id).expect(404);
+    await review(owner, ready.preview).expect(404);
+  },
+);
+
+it(
+  "reviews and atomically posts PDF paise, deduplicates across formats, and safely undoes it",
+  { timeout: 45_000 },
+  async () => {
+    const owner = await createOwner();
+    const file = await pdfStatement();
+    const { id } = (await start(owner, file).expect(202)).body as {
+      id: string;
+    };
+    const ready = await status(owner, id);
+    if (ready.state !== "ready") throw new Error(JSON.stringify(ready));
+    const { data: preview } = (await review(owner, ready.preview).expect(200))
+      .body;
+    expect(preview.summary).toMatchObject({
+      extracted: 1,
+      rejected: [],
+      warnings: [],
+    });
+    expect(preview.rows[0]).toMatchObject({
+      amount: 1234,
+      reference: "FT202601",
+    });
+    const command = {
+      previewId: preview.context.previewId,
+      acknowledgeIssues: false,
+      rows: [
+        {
+          rowId: preview.rows[0].rowId,
+          selected: true,
+          type: "expense",
+          rememberMerchant: true,
+          categoryId: "category-food-groceries",
+        },
+      ],
+    };
+    const key = randomUUID();
+    const posted = (
+      await write(owner, "post", "/imports/confirm", command, 1, key).expect(
+        201,
+      )
+    ).body;
+    expect(posted).toMatchObject({ id: expect.any(String), posted: 1 });
+    const replay = await write(
+      owner,
+      "post",
+      "/imports/confirm",
+      command,
+      1,
+      key,
+    )
+      .expect(201)
+      .expect("Idempotency-Replayed", "true");
+    expect(replay.body).toEqual(posted);
+    const ledger = (await owner.agent.get(api + "/transactions").expect(200))
+      .body.data.items;
+    expect(ledger).toHaveLength(1);
+    const { data: rules } = (
+      await owner.agent.get(api + "/merchant-rules").expect(200)
+    ).body;
+    expect(rules).toMatchObject([
+      {
+        categoryId: "category-food-groceries",
+        match: "fictional groceries weekly market",
+      },
+    ]);
+    expect(ledger[0]).toMatchObject({
+      amountInPaise: 1234,
+      statement: {
+        statementKey: expect.stringMatching(/^pdf:/),
+        rowId: expect.stringMatching(/^page-1-line-\d+-text$/),
+      },
+    });
+    const repeat = (await start(owner, file).expect(202)).body as {
+      id: string;
+    };
+    const repeated = await status(owner, repeat.id);
+    if (repeated.state !== "ready") throw new Error(JSON.stringify(repeated));
+    const repeatedRow = (await review(owner, repeated.preview).expect(200)).body
+      .data.rows[0];
+    expect(repeatedRow).toMatchObject({
+      selected: false,
+      duplicate: { status: "Confirmed" },
+    });
+    const csv = Buffer.from(
+      "Date,Description,Debit,Reference\n2026-11-01,Fictional Groceries,12.34,FT202601",
+    );
+    const csvPreview = (
+      await owner.agent
+        .post(api + "/imports/extract")
+        .query({ ...query, format: "csv" })
+        .set("Origin", origin)
+        .set("X-CSRF-Token", owner.csrf)
+        .type("application/octet-stream")
+        .send(csv)
+        .expect(201)
+    ).body as UploadPreview;
+    const duplicate = (await review(owner, csvPreview).expect(200)).body.data
+      .rows[0];
+    expect(duplicate).toMatchObject({
+      selected: false,
+      duplicate: { status: "Confirmed" },
+    });
+    const xlsx = workbook({
+      movements: [
+        ["Date", "Description", "Debit", "Reference"],
+        ["2026-11-01", "Fictional Groceries", "12.34", "FT202601"],
+      ],
+    });
+    const xlsxPreview = (
+      await owner.agent
+        .post(api + "/imports/extract")
+        .query({ ...query, format: "xlsx" })
+        .set("Origin", origin)
+        .set("X-CSRF-Token", owner.csrf)
+        .type("application/octet-stream")
+        .send(xlsx)
+        .expect(201)
+    ).body as UploadPreview;
+    const xlsxDuplicate = (
+      await write(
+        owner,
+        "post",
+        "/imports/extract/" + xlsxPreview.uploadId + "/review",
+        xlsxPreview.sheets[1]!.mapping,
+      ).expect(200)
+    ).body.data.rows[0];
+    expect(xlsxDuplicate).toMatchObject({
+      selected: false,
+      duplicate: { status: "Confirmed" },
+    });
+    await write(owner, "post", "/imports/" + posted.id + "/undo", {}, 2).expect(
+      200,
+    );
+    expect(
+      (await owner.agent.get(api + "/transactions").expect(200)).body.data
+        .items,
+    ).toEqual([]);
+  },
+);
+
+it(
+  "preserves the November financial benchmark across text, encrypted, scanned, CSV and XLSX imports",
+  { timeout: 100_000 },
+  async () => {
+    const owner = await suite.register();
+    const backup = { version: 3, month: "2026-11", data: createDemoDataset() };
+    const bank = backup.data.accounts.find(
+      ({ type, archived }) => type === "bank" && !archived,
+    )!;
+    const setup = { ...query, accountId: bank.id };
+    const migrated = await write(owner, "post", "/workspace/data/preview", {
+      mode: "migrate",
+      backup,
+    }).expect(200);
+    await write(
+      owner,
+      "post",
+      "/workspace/data/migrate",
+      { backup, fingerprint: migrated.body.data.fingerprint },
+      migrated.body.revision,
+    ).expect(200);
+    const before = {
+      income: 8_500_000,
+      regular: 3_850_000,
+      event: 1_200_000,
+      expenses: 5_050_000,
+      surplus: 3_450_000,
+    };
+    const dashboard = async (updated: boolean) => {
+      const response = (
+        await owner.agent.get(api + "/dashboard?month=2026-11").expect(200)
+      ).body;
+      expect(response.data.summary).toMatchObject(
+        updated
+          ? {
+              ...before,
+              regular: 3_900_000,
+              expenses: 5_100_000,
+              surplus: 3_400_000,
+            }
+          : before,
+      );
+      expect(response.data.budget.remaining).toBe(updated ? 600_000 : 650_000);
+      return response.revision as number;
+    };
+    for (const format of ["text", "encrypted", "ocr", "csv", "xlsx"] as const) {
+      const revision = await dashboard(false);
+      const header = ["Date", "Description", "Debit", "Reference"];
+      const record = [
+        "2026-11-01",
+        "Fictional Groceries Weekly market",
+        "500.00",
+        "FT202601",
+      ];
+      let preview: UploadPreview;
+      let job: string | undefined;
+      if (format === "csv" || format === "xlsx") {
+        const fixture =
+          format === "xlsx"
+            ? workbook({ movements: [header, record] })
+            : Buffer.from(header.join(",") + "\n" + record.join(","));
+        preview = (
+          await owner.agent
+            .post(api + "/imports/extract")
+            .query({ ...setup, format })
+            .set("Origin", origin)
+            .set("X-CSRF-Token", owner.csrf)
+            .type("application/octet-stream")
+            .send(fixture)
+            .expect(201)
+        ).body;
+      } else {
+        const fixture = await pdfStatement({
+          debit: 500,
+          password: format === "encrypted" ? fictionalPdfPassword : undefined,
+          scan: format === "ocr" ? "all" : undefined,
+        });
+        const started = (
+          await owner.agent
+            .post(jobs)
+            .query(setup)
+            .set("Origin", origin)
+            .set("X-CSRF-Token", owner.csrf)
+            .type("application/octet-stream")
+            .send(fixture)
+            .expect(202)
+        ).body;
+        const id = started.id as string;
+        job = id;
+        if (format === "encrypted") {
+          expect((await status(owner, id)).state).toBe("password");
+          await unlock(owner, id, fictionalPdfPassword).expect(202);
+        }
+        const ready = await status(owner, id);
+        if (ready.state !== "ready") throw new Error(JSON.stringify(ready));
+        preview = ready.preview;
+      }
+      expect(await dashboard(false)).toBe(revision);
+      const sheet = preview.sheets[format === "xlsx" ? 1 : 0]!;
+      const checked = (
+        await write(
+          owner,
+          "post",
+          "/imports/extract/" + preview.uploadId + "/review",
+          sheet.mapping,
+        ).expect(200)
+      ).body.data;
+      expect(checked.summary.rejected).toEqual([]);
+      expect(checked.rows).toMatchObject([
+        { amount: 50_000, direction: "debit", reference: "FT202601" },
+      ]);
+      const confirm = {
+        previewId: checked.context.previewId,
+        acknowledgeIssues: false,
+        rows: [
+          {
+            rowId: checked.rows[0].rowId,
+            selected: true,
+            type: "expense",
+            categoryId: "category-food-groceries",
+          },
+        ],
+      };
+      if (format === "ocr") {
+        await write(
+          owner,
+          "post",
+          "/imports/confirm",
+          confirm,
+          revision,
+        ).expect(422);
+        expect(await dashboard(false)).toBe(revision);
+      }
+      const saved = (
+        await write(
+          owner,
+          "post",
+          "/imports/confirm",
+          {
+            ...confirm,
+            acknowledgeIssues: true,
+          },
+          revision,
+        ).expect(201)
+      ).body;
+      const after = await dashboard(true);
+      await write(
+        owner,
+        "post",
+        "/imports/" + saved.id + "/undo",
+        {},
+        after,
+      ).expect(200);
+      if (job) await remove(owner, job).expect(204);
+      await dashboard(false);
+    }
+  },
+);

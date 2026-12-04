@@ -1,4 +1,7 @@
-import { STATEMENT_MAX_ROWS } from "../../../frontend/src/features/statement-import/upload-contract.js";
+import {
+  STATEMENT_MAX_ROWS,
+  type PdfSource,
+} from "../../../frontend/src/features/statement-import/upload-contract.js";
 
 export const maxColumns = 40;
 export const maxCellLength = 4096;
@@ -7,8 +10,11 @@ export const maxSheets = 8;
 export const maxExpandedBytes = 16 * 1024 * 1024;
 
 export class StatementError extends Error {}
-export type Cell = { text: string; kind?: "number" | "formula" | "error" };
-export type TableRow = { number: number; cells: Cell[] };
+export type Cell = {
+  text: string;
+  kind?: "number" | "formula" | "error" | "uncertain";
+};
+export type TableRow = { number: number; cells: Cell[]; source?: PdfSource };
 export type Table = {
   name: string;
   rows: TableRow[];

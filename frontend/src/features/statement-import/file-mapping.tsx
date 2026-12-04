@@ -43,9 +43,34 @@ export function MappingForm({
   }
   return (
     <form className="finance-form" onSubmit={onSubmit}>
+      {upload.pdf && (
+        <div>
+          <p>
+            Generic PDF table · {upload.pdf.pages}{" "}
+            {upload.pdf.pages === 1 ? "page" : "pages"}
+          </p>
+          {upload.pdf.institutionHint && (
+            <p>
+              Bank name detected in the document: {upload.pdf.institutionHint}
+            </p>
+          )}
+          {upload.pdf.ocrPages.length > 0 && (
+            <p>
+              OCR used on pages {upload.pdf.ocrPages.join(", ")}. Verify the
+              dates, amounts, and debit or credit directions against the PDF.
+            </p>
+          )}
+          {upload.pdf.omittedPages.length > 0 && (
+            <p className="negative" role="alert">
+              Pages {upload.pdf.omittedPages.join(", ")} could not be mapped and
+              will be excluded.
+            </p>
+          )}
+        </div>
+      )}
       <div className="finance-fields">
         <label>
-          Workbook sheet
+          {upload.pdf ? "Statement table" : "Workbook sheet"}
           <select
             value={mapping.sheet}
             onChange={(e) => {
@@ -89,6 +114,44 @@ export function MappingForm({
             <option value="month-first">Month first (MM/DD/YYYY)</option>
           </select>
         </label>
+        {upload.pdf && (
+          <>
+            <label>
+              First transaction row (optional)
+              <input
+                type="number"
+                min={mapping.header + 1}
+                max={sheet.rowCount}
+                value={mapping.firstRow ?? ""}
+                onChange={(event) =>
+                  change({
+                    ...mapping,
+                    firstRow: event.target.value
+                      ? Number(event.target.value)
+                      : undefined,
+                  })
+                }
+              />
+            </label>
+            <label>
+              Last transaction row (optional)
+              <input
+                type="number"
+                min={mapping.firstRow ?? mapping.header + 1}
+                max={sheet.rowCount}
+                value={mapping.lastRow ?? ""}
+                onChange={(event) =>
+                  change({
+                    ...mapping,
+                    lastRow: event.target.value
+                      ? Number(event.target.value)
+                      : undefined,
+                  })
+                }
+              />
+            </label>
+          </>
+        )}
       </div>
       <div
         className="statement-preview"
@@ -109,9 +172,17 @@ export function MappingForm({
             </tr>
           </thead>
           <tbody>
-            {sheet.rows.map(({ number, cells }) => (
+            {sheet.rows.map(({ number, cells, source }) => (
               <tr key={number}>
-                <th scope="row">{number}</th>
+                <th scope="row">
+                  {number}
+                  {source && (
+                    <div>
+                      Page {source.page} · line {source.line}
+                      {source.method === "ocr" ? " · OCR" : ""}
+                    </div>
+                  )}
+                </th>
                 {Array.from({ length: sheet.width }, (_, index) => (
                   <td key={index}>{cells[index] ?? ""}</td>
                 ))}
@@ -177,9 +248,12 @@ export function ExtractionIssues({ summary }: { summary: ExtractionSummary }) {
         <details>
           <summary>{summary.rejected.length} invalid rows excluded</summary>
           <ul>
-            {summary.rejected.map(({ row, message }) => (
+            {summary.rejected.map(({ row, message, source }) => (
               <li key={row}>
-                Row {row}. {message}
+                {source
+                  ? "Page " + source.page + ", line " + source.line
+                  : "Row " + row}
+                . {message}
               </li>
             ))}
           </ul>
