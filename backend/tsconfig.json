@@ -8,6 +8,10 @@
     "noUnusedLocals": true,
     "noUnusedParameters": true,
     "verbatimModuleSyntax": true,
+    "paths": {
+      "date-fns": ["./node_modules/date-fns"],
+      "zod": ["./node_modules/zod"]
+    },
     "skipLibCheck": true
   },
   "include": ["src", "tests", "prisma.config.ts"]
