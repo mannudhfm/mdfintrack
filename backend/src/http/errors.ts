@@ -36,6 +36,20 @@ export function requestId(res: Response): string {
   return res.locals.requestId as string;
 }
 
+const diagnosticDatabaseCodes = new Set([
+  "P1001", // Unreachable database
+  "P1002", // Database connection timed out
+  "P1010", // Database access denied
+  "P2021", // Missing table
+  "P2022", // Missing column
+  "P2024", // Connection pool timed out
+  "P2028", // Transaction API error
+  "42P01", // Undefined table
+  "42703", // Undefined column
+  "42501", // Insufficient privilege
+  "57014", // Query cancelled
+]);
+
 export function errorHandler(logger: Logger): ErrorRequestHandler {
   return (error: unknown, _req, res, next) => {
     if (res.headersSent) {
@@ -45,6 +59,7 @@ export function errorHandler(logger: Logger): ErrorRequestHandler {
     const details = error as {
       code?: string;
       type?: string;
+      cause?: { originalCode?: string };
       meta?: {
         code?: string;
         driverAdapterError?: { cause?: { originalCode?: string } };
@@ -95,8 +110,17 @@ export function errorHandler(logger: Logger): ErrorRequestHandler {
                       "INTERNAL_ERROR",
                       "Unexpected server error.",
                     );
-    if (known.status >= 500)
-      logger.error({ requestId: requestId(res) }, "Unhandled request error");
+    if (known.status >= 500) {
+      const databaseCodes = [
+        ...new Set([dbCode, details?.cause?.originalCode, details?.code]),
+      ].filter(
+        (code) => code !== undefined && diagnosticDatabaseCodes.has(code),
+      );
+      logger.error(
+        { requestId: requestId(res), databaseCodes },
+        "Unhandled request error",
+      );
+    }
     res.status(known.status).json({
       error: {
         code: known.code,

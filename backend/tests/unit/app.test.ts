@@ -1,9 +1,11 @@
 import argon2 from "argon2";
+import express from "express";
 import pino from "pino";
 import request from "supertest";
 import { describe, expect, it } from "vitest";
 import { createApp } from "../../src/app.js";
 import { readConfig } from "../../src/config/env.js";
+import { errorHandler } from "../../src/http/errors.js";
 
 const logger = pino({ level: "silent" });
 describe("backend foundation", () => {
@@ -37,6 +39,42 @@ describe("backend foundation", () => {
     const docs = await request(app).get("/api/v1/openapi.json").expect(200);
     expect(Object.keys(docs.body.paths)).toHaveLength(2);
     await request(app).get("/docs/").expect(200);
+  });
+
+  it("logs only recognized database diagnostics for an unexpected error", async () => {
+    const lines: string[] = [];
+    const diagnostics = pino({}, { write: (line: string) => lines.push(line) });
+    const app = express();
+    app.post("/probe", (_req, res, next) => {
+      res.locals.requestId = "probe-id";
+      next(
+        Object.assign(new Error("private error details"), {
+          code: "P2021",
+          meta: {
+            table: "private table details",
+            driverAdapterError: { cause: { originalCode: "42P01" } },
+          },
+          cause: { originalCode: "private unrecognized code" },
+        }),
+      );
+    });
+    app.use(errorHandler(diagnostics));
+
+    await request(app)
+      .post("/probe")
+      .expect(500, {
+        error: {
+          code: "INTERNAL_ERROR",
+          message: "Unexpected server error.",
+          requestId: "probe-id",
+        },
+      });
+    expect(lines).toHaveLength(1);
+    expect(JSON.parse(lines[0]!)).toMatchObject({
+      requestId: "probe-id",
+      databaseCodes: ["42P01", "P2021"],
+    });
+    expect(lines[0]).not.toContain("private");
   });
 
   it("keeps invalid environment values out of errors", () => {
