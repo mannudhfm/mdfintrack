@@ -123,7 +123,7 @@ const descriptions: Mapping[] = [
   },
   { aliases: ["insurance premium"], categories: ["Insurance"] },
   {
-    aliases: ["salary credit", "payroll credit", "monthly salary"],
+    aliases: ["salary credit", "salary cr", "payroll credit", "monthly salary"],
     categories: ["Salary"],
     type: "income",
   },
@@ -303,6 +303,7 @@ export function createCategorizer(data: Dataset) {
     };
     const special = movementHint(description, row.direction);
     if (special) return { ...baseline, ...special };
+    baseline.type = type;
     const keys = new Set([merchant.key, normalize(row.merchant), description]);
     const rules = new Set([
       ...Array.from(keys).flatMap((key) => exactRules.get(key) ?? []),

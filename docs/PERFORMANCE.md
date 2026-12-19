@@ -100,6 +100,10 @@ Milliseconds from the completed run after batched writes, dashboard payload redu
 
 ## PDF extraction
 
+### Statement reliability fixtures
+
+On Windows with the compiled child worker, the four-page 61-transaction text fixture finished in 2.14 seconds elapsed, used 1.80 seconds of worker CPU, and peaked at 93 MiB of worker RSS. It returned 61 rows, exercised the changed column geometry, and reconciled without OCR. A two-page mixed fixture took 8.74 seconds elapsed, used 6.63 seconds of worker CPU, and peaked at 209 MiB of worker RSS. OCR ran on page 2, and both transactions reconciled. These are single-run child-process measurements. Render capacity still requires measurements of the API and worker together on the target host.
+
 The compiled Node 22.19 worker was exercised on Windows 11 on an Intel Core i5-1035G1 with eight logical processors and about 7.8 GiB of visible RAM. Each fictional statement contained one transaction per page, repeated headers, and opening and closing balances. The worker processed each job in a new child process. Measurements include startup. Worker RSS excludes Express and PostgreSQL, while CPU time includes the worker's threads.
 
 | Pages | Text elapsed | Text CPU | Text peak RSS | Scanned elapsed | Scanned CPU | Scanned peak RSS |
@@ -147,6 +151,16 @@ The Windows benchmark repeats eight labeled fictional descriptions. Five are ord
 | 5,000 |                3,125 |            5,000 |                     1,875 |                                 0 |       172.8 ms |       123.4 ms |               640.4 ms |
 
 The CSV runs at 100, 500, and 1,000 rows extracted every expected row, date, amount, direction, and description and reported one ordering warning apiece. This corpus tests known patterns and abstention behavior. It does not establish population accuracy or bank compatibility. The in-memory run used 220–237 MiB RSS including fixture generation and the Node process, with zero database queries. The 2,000 and 5,000 sizes exercise the in-memory engine. The file cap includes the header, so a 5,000-row upload is outside the supported workflow. [Categorization and bank verification](CATEGORIZATION.md)
+
+### Statement review regression run
+
+The statement review run verified every extracted date, amount, direction and description in the fictional CSV corpus. Categorization remained correct for all labeled examples and abstained on the expected ambiguous movements. Times below describe the in-memory pipeline on the Windows development machine during verification. They exclude browser rendering and network time.
+
+|  Rows | Categorization | Duplicate pass | In-memory confirmation |
+| ----: | -------------: | -------------: | ---------------------: |
+|   100 |          29 ms |           8 ms |                 198 ms |
+|   500 |          73 ms |          29 ms |                 187 ms |
+| 1,000 |          91 ms |          54 ms |                 345 ms |
 
 ### Guarded PostgreSQL benchmark
 

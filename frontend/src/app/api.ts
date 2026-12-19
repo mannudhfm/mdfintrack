@@ -20,7 +20,14 @@ export type RemoteRequest = {
   method: "POST" | "PATCH" | "DELETE";
   body?: unknown;
 };
-export type Receipt = { revision: number; message: string; id?: string };
+export type Receipt = {
+  revision: number;
+  message: string;
+  id?: string;
+  posted?: number;
+  excluded?: number;
+  duplicates?: number;
+};
 
 const sessionSchema = z.object({
   user: z.object({

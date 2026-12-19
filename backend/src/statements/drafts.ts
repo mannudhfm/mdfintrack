@@ -11,10 +11,14 @@ import type {
 } from "../../../frontend/src/features/statement-import/upload-contract.js";
 import type { Table } from "./table.js";
 
+export const STATEMENT_DRAFT_TTL_MS = 60 * 60_000;
+
 type Owner = { sessionId: string; workspaceId: string };
 type Review = {
   id: string;
   revision: number;
+  spec: StatementSpec;
+  acknowledgedMismatch: string;
   extraction: Extract<Extraction, { state: "completed" }>;
   summary: ExtractionSummary;
 };
@@ -34,7 +38,7 @@ const unavailable = () =>
   new ApiError(
     404,
     "STATEMENT_DRAFT_UNAVAILABLE",
-    "This statement draft is unavailable. Upload the file again.",
+    "The server no longer has this statement draft.",
   );
 
 export function statementDrafts() {
@@ -55,7 +59,7 @@ export function statementDrafts() {
       throw new ApiError(
         410,
         "STATEMENT_EXPIRED",
-        "The statement draft expired. Upload the file again.",
+        "The statement draft expired on the server.",
       );
     }
     return draft;
@@ -72,7 +76,7 @@ export function statementDrafts() {
           "Statement extraction is busy. Try again shortly.",
         );
       const id = randomUUID();
-      const ttl = 15 * 60_000;
+      const ttl = STATEMENT_DRAFT_TTL_MS;
       entries.set(id, {
         ...input,
         id,

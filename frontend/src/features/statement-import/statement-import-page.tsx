@@ -250,7 +250,7 @@ export function StatementImportPage() {
   const remote = useRemoteWrite();
   return (
     <ImportWizard
-      commit={(selection, saved) => {
+      commit={(selection, saved, failed) => {
         if (store.mode === "demo")
           return store.commitStatementImport(selection);
         const {
@@ -296,8 +296,9 @@ export function StatementImportPage() {
           previewRevision,
           undefined,
           (receipt) => {
-            if (receipt.id) saved?.(receipt.id);
+            if (receipt.id) saved?.(receipt.id, receipt);
           },
+          failed,
         );
       }}
       history={<ImportHistory />}

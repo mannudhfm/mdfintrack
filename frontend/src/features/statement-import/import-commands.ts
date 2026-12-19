@@ -42,6 +42,7 @@ export function prepareImport(
     return "The extraction contains repeated source row IDs. Start a new extraction.";
   const imported: Transaction[] = [];
   const receipts: ImportBatch["receipts"] = [];
+  const references = new Set<string>();
   const rules = new Map(data.merchantRules.map((rule) => [rule.id, rule]));
   const remembered = new Map<string, MerchantRule>();
   const indexedRules = new Map<string, MerchantRule[]>();
@@ -58,6 +59,10 @@ export function prepareImport(
     (row) => !row.selected && duplicates.check(row).status !== "Unique",
   ).length;
   for (const row of selected) {
+    const identity = sourceIdentity(row, context);
+    if (identity.referenceKey && references.has(identity.referenceKey))
+      return "Select only one transaction per bank reference.";
+    if (identity.referenceKey) references.add(identity.referenceKey);
     const duplicate = duplicates.check(row);
     if (duplicate.status === "Confirmed")
       return row.merchant + ": " + duplicate.explanation;
@@ -121,7 +126,7 @@ export function prepareImport(
     duplicates.add(parsed.data);
     receipts.push({
       id: parsed.data.id,
-      ...sourceIdentity(row, context),
+      ...identity,
       snapshot: revisionOf(parsed.data),
     });
   }

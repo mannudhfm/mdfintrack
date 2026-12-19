@@ -10,8 +10,10 @@ import type {
 import { createApiFixture, demoPassword, origin } from "../support/api.js";
 import { api, asset, write, type Member } from "../support/finance.js";
 import {
+  changingLayoutStatement,
   fictionalPdfPassword,
   pdfStatement,
+  wrappedHeadingStatement,
 } from "../support/pdf-statements.js";
 import { workbook } from "../support/statements.js";
 
@@ -72,6 +74,236 @@ const review = (owner: Member, preview: UploadPreview) =>
     "/imports/extract/" + preview.uploadId + "/review",
     preview.sheets[0]!.mapping,
   );
+
+it(
+  "resolves a mismatched PDF destination on the same cross-month draft and excludes a reimport",
+  { timeout: 60_000 },
+  async () => {
+    const owner = await suite.register();
+    await write(owner, "post", "/accounts", {
+      ...asset("bank", 25_000),
+      institution: "State Bank of India",
+      lastFour: "7890",
+    }).expect(201);
+    await write(
+      owner,
+      "post",
+      "/accounts",
+      {
+        ...asset("icici", 50_000),
+        institution: "ICICI Bank",
+        lastFour: "3456",
+      },
+      1,
+    ).expect(201);
+    const fixture = wrappedHeadingStatement(true);
+    const { id } = (await start(owner, await fixture.file).expect(202))
+      .body as { id: string };
+    const ready = await status(owner, id);
+    if (ready.state !== "ready") throw new Error(JSON.stringify(ready));
+    expect(ready.preview.analysis).toEqual({
+      dateRange: { from: "2026-11-25", through: "2026-12-09" },
+      statementPeriod: { from: "2026-11-25", through: "2026-12-09" },
+      reconciliation: "reconciled",
+    });
+    const endpoint = "/imports/extract/" + ready.preview.uploadId + "/review";
+    const mapping = ready.preview.sheets[0]!.mapping;
+    await write(owner, "post", endpoint, mapping).expect(422);
+    await write(owner, "post", endpoint, {
+      ...mapping,
+      destinationAccountId: "foreign",
+    }).expect(422);
+    const original = (
+      await write(owner, "post", endpoint, {
+        ...mapping,
+        acknowledgeAccountMismatch: true,
+      }).expect(200)
+    ).body;
+    expect(original.data.context.accountId).toBe("bank");
+
+    const correct = () =>
+      write(owner, "post", endpoint, {
+        ...mapping,
+        destinationAccountId: "icici",
+      });
+    const { data: reviewed, revision } = (await correct().expect(200)).body;
+    expect(reviewed.context.accountId).toBe("icici");
+    expect(reviewed.rows).toHaveLength(61);
+    for (const [index, expected] of fixture.expected.entries()) {
+      expect(reviewed.rows[index]).toMatchObject({
+        date: expected.date,
+        direction: expected.signedAmount < 0 ? "debit" : "credit",
+        amount: Math.abs(expected.signedAmount),
+        description: expected.description,
+        accountId: "icici",
+        type: expected.signedAmount < 0 ? "expense" : "income",
+        selected: false,
+        source: { page: Math.floor(index / 13) + 1 },
+      });
+      expect(reviewed.rows[index].reference).toBe(expected.reference);
+      expect(reviewed.rows[index].rowId).toBe(original.data.rows[index].rowId);
+    }
+
+    const row = reviewed.rows[0];
+    const selection = {
+      previewId: reviewed.context.previewId,
+      acknowledgeIssues: false,
+      rows: [
+        {
+          rowId: row.rowId,
+          selected: true,
+          type: row.type,
+          categoryId:
+            row.type === "expense"
+              ? "category-food-groceries"
+              : "income-salary",
+        },
+      ],
+    };
+    const position = async (account: string) =>
+      (await owner.agent.get(api + "/accounts/" + account).expect(200)).body
+        .data.balance.position;
+    expect(await position("icici")).toBe(50_000);
+    await write(
+      owner,
+      "post",
+      "/imports/confirm",
+      {
+        ...selection,
+        previewId: original.data.context.previewId,
+      },
+      revision,
+    ).expect(404);
+    await write(owner, "post", "/imports/confirm", selection, revision).expect(
+      201,
+    );
+    expect(await position("bank")).toBe(25_000);
+    expect(await position("icici")).toBe(
+      50_000 + fixture.expected[0]!.signedAmount,
+    );
+    const { data: again } = (await correct().expect(200)).body;
+    expect(again.rows[0]).toMatchObject({
+      duplicate: { status: "Confirmed" },
+      selected: false,
+    });
+  },
+);
+
+it(
+  "revalidates a corrected candidate in a 61-row draft and posts only the explicitly selected rows",
+  { timeout: 60_000 },
+  async () => {
+    const owner = await createOwner();
+    const balance = async () =>
+      (await owner.agent.get(api + "/accounts/bank").expect(200)).body.data
+        .balance.position;
+    const file = await changingLayoutStatement(false, 0).file;
+    const { id } = (await start(owner, file).expect(202)).body as {
+      id: string;
+    };
+    const ready = await status(owner, id);
+    if (ready.state !== "ready") throw new Error(JSON.stringify(ready));
+    const { data: initial } = (await review(owner, ready.preview).expect(200))
+      .body;
+    expect(initial.rows).toHaveLength(60);
+    expect(initial.summary).toMatchObject({
+      extracted: 61,
+      rejected: [{ correctable: true, raw: { date: "??", credit: "25.00" } }],
+    });
+    const candidate = initial.summary.rejected[0];
+    const mapping = {
+      ...ready.preview.sheets[0]!.mapping,
+      corrections: [
+        {
+          row: candidate.row,
+          date: "2026-11-01",
+          direction: "credit",
+          amount: "25.00",
+          description: "Fictional movement 1 continuation",
+        },
+      ],
+    };
+    const endpoint = "/imports/extract/" + ready.preview.uploadId + "/review";
+    await write(owner, "post", endpoint, {
+      ...mapping,
+      corrections: [{ ...mapping.corrections[0], amount: "25.001" }],
+    }).expect(422);
+    const { data: checked } = (
+      await write(owner, "post", endpoint, mapping).expect(200)
+    ).body;
+    expect(checked.rows).toHaveLength(61);
+    expect(checked.rows[0]).toMatchObject({
+      rowId: candidate.rowId,
+      amount: 2500,
+      direction: "credit",
+      corrected: true,
+      selected: false,
+    });
+    expect(
+      (await owner.agent.get(api + "/transactions").expect(200)).body.data
+        .items,
+    ).toEqual([]);
+    expect(await balance()).toBe(25000);
+    const selection = {
+      previewId: checked.context.previewId,
+      acknowledgeIssues: true,
+      rows: [
+        {
+          rowId: candidate.rowId,
+          selected: true,
+          type: "income",
+          categoryId: "income-salary",
+        },
+        {
+          rowId: checked.rows[1].rowId,
+          selected: true,
+          type: "expense",
+          categoryId: "category-food-groceries",
+        },
+      ],
+    };
+    await write(
+      owner,
+      "post",
+      "/imports/confirm",
+      { ...selection, acknowledgeIssues: false },
+      1,
+    ).expect(422);
+    const receipt = (
+      await write(owner, "post", "/imports/confirm", selection, 1).expect(201)
+    ).body;
+    expect(receipt).toMatchObject({ posted: 2, excluded: 59, duplicates: 0 });
+    const ledger = (await owner.agent.get(api + "/transactions").expect(200))
+      .body.data.items;
+    expect(
+      ledger.map(
+        ({ amountInPaise, type }: { amountInPaise: number; type: string }) => [
+          type,
+          amountInPaise,
+        ],
+      ),
+    ).toEqual(
+      expect.arrayContaining([
+        ["income", 2500],
+        ["expense", 851],
+      ]),
+    );
+    expect(ledger).toHaveLength(2);
+    expect(await balance()).toBe(26649);
+    await write(
+      owner,
+      "post",
+      "/imports/" + receipt.id + "/undo",
+      {},
+      2,
+    ).expect(200);
+    expect(
+      (await owner.agent.get(api + "/transactions").expect(200)).body.data
+        .items,
+    ).toEqual([]);
+    expect(await balance()).toBe(25000);
+  },
+);
 
 it(
   "protects encrypted jobs against cross-workspace and same-workspace session access and retries deliberately",

@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { raw, Router } from "express";
+import type { Logger } from "pino";
 import { z } from "zod";
 import type { PrismaClient } from "../generated/prisma/client.js";
 import { ApiError, invalid, input, missing } from "../http/errors.js";
@@ -26,7 +27,9 @@ import { makeFixture } from "../../../frontend/src/features/statement-import/sta
 import {
   STATEMENT_MAX_BYTES,
   STATEMENT_MAX_ROWS,
+  type PdfLayout,
 } from "../../../frontend/src/features/statement-import/upload-contract.js";
+import { destinationMismatch } from "../../../frontend/src/features/statement-import/destination-account.js";
 import { extractStatement } from "../statements/extract.js";
 import {
   mappingSchema,
@@ -57,6 +60,17 @@ const spec = z.strictObject({
   type: z.enum(statementTypes),
   fixture: z.enum(["everyday", "mixed", "empty", "failure"]),
 });
+function destinationIssue(
+  data: Dataset,
+  setup: z.infer<typeof spec>,
+  pdf?: PdfLayout,
+) {
+  const issue = specIssue(setup, data);
+  if (issue) throw invalid(issue);
+  const account = findOwned(data.accounts, setup.accountId);
+  return pdf ? destinationMismatch(pdf, account) : "";
+}
+
 const selection = z.strictObject({
   rowId: idField,
   selected: z.boolean(),
@@ -87,6 +101,10 @@ const confirm = z.union([
 ]);
 const statementUpload = spec.omit({ fixture: true });
 const upload = statementUpload.extend({ format: z.enum(["csv", "xlsx"]) });
+const draftReviewBody = mappingSchema.extend({
+  destinationAccountId: idField.optional(),
+  acknowledgeAccountMismatch: z.boolean().optional(),
+});
 const passwordBody = z.strictObject({ password: z.string().min(1).max(256) });
 const ruleBody = merchantRuleSchema
   .omit({ id: true })
@@ -100,12 +118,18 @@ function extract(data: Dataset, body: z.infer<typeof spec>) {
     : { demo };
 }
 
-export function importApi(db: PrismaClient, guards: Guards, docs: ApiDocs) {
+export function importApi(
+  db: PrismaClient,
+  guards: Guards,
+  docs: ApiDocs,
+  logger: Logger,
+  development: boolean,
+) {
   const router = Router();
   const { read, view, write } = financeRoutes(router, db, guards, docs);
   const drafts = statementDrafts();
   const pdfLimits = readPdfLimits();
-  const jobs = pdfJobs(drafts, pdfLimits);
+  const jobs = pdfJobs(drafts, pdfLimits, logger, development);
   async function setup(
     owner: { workspaceId: string },
     requested: z.infer<typeof statementUpload>,
@@ -312,13 +336,21 @@ export function importApi(db: PrismaClient, guards: Guards, docs: ApiDocs) {
       const owner = principal(res);
       const id = input(z.uuid(), req.params.id);
       const draft = drafts.get(id, owner);
-      const mapping = input(mappingSchema, req.body);
+      const { destinationAccountId, acknowledgeAccountMismatch, ...mapping } =
+        input(draftReviewBody, req.body);
+      if (destinationAccountId && !draft.pdf)
+        throw invalid("Destination changes are supported for PDF drafts.");
+      const requested = {
+        ...draft.spec,
+        accountId: destinationAccountId ?? draft.spec.accountId,
+      };
       const normalized = (() => {
         try {
           return normalizeTable(
             draft.tables,
             mapping,
             draft.spec.type === "credit",
+            { period: draft.spec.period, pdf: draft.pdf },
           );
         } catch (error) {
           if (error instanceof StatementError) throw invalid(error.message);
@@ -340,20 +372,33 @@ export function importApi(db: PrismaClient, guards: Guards, docs: ApiDocs) {
       const previewId = randomUUID();
       const response = await readView(db, res, async (tx, workspace) => {
         const { data } = await snapshot(tx, workspace);
-        const issue = specIssue(draft.spec, data);
-        if (issue) throw invalid(issue);
+        const mismatch = destinationIssue(data, requested, draft.pdf);
+        if (mismatch && !acknowledgeAccountMismatch)
+          throw invalid(
+            mismatch + " Choose another account or confirm the destination.",
+          );
+        const account = findOwned(data.accounts, requested.accountId);
+        const destination = {
+          ...requested,
+          institution:
+            account.institution ||
+            (account.id === draft.spec.accountId
+              ? draft.spec.institution
+              : account.name),
+        };
         if (!normalized.rows.length)
           return {
-            state: "failed",
+            state: "failed" as const,
             message:
               "No valid posting rows were found. Review the mapping and errors.",
             summary: normalized.summary,
           };
-        const { context, rows } = makeReview(extraction, draft.spec, data);
+        const { context, rows } = makeReview(extraction, destination, data);
         const { check } = duplicateChecker(context, data, rows);
         return {
-          state: "completed",
+          state: "completed" as const,
           context: { ...context, previewId },
+          mismatch,
           summary: normalized.summary,
           rows: rows.map((row) => ({
             ...row,
@@ -366,10 +411,33 @@ export function importApi(db: PrismaClient, guards: Guards, docs: ApiDocs) {
         current.review = {
           id: previewId,
           revision: response.revision,
+          spec: {
+            ...requested,
+            institution: response.data.context.institution,
+          },
+          acknowledgedMismatch: response.data.mismatch,
           extraction,
           summary: normalized.summary,
         };
       } else draft.review = undefined;
+      const returned =
+        response.data.state === "completed" ? response.data.rows : [];
+      logger.info(
+        {
+          format: draft.format,
+          candidates: normalized.summary.extracted,
+          normalized: normalized.rows.length,
+          unresolved: normalized.summary.rejected.length,
+          confirmedDuplicates: returned.filter(
+            (row) => row.duplicate.status === "Confirmed",
+          ).length,
+          possibleDuplicates: returned.filter(
+            (row) => row.duplicate.status === "Possible",
+          ).length,
+          returned: returned.length,
+        },
+        "Statement review prepared",
+      );
       res.json(response);
     },
   );
@@ -380,7 +448,7 @@ export function importApi(db: PrismaClient, guards: Guards, docs: ApiDocs) {
     {
       private: true,
       csrf: true,
-      body: mappingSchema,
+      body: draftReviewBody,
     },
   );
   router.delete(
@@ -485,12 +553,19 @@ export function importApi(db: PrismaClient, guards: Guards, docs: ApiDocs) {
           throw invalid(
             "Acknowledge the extraction and reconciliation warnings before posting.",
           );
-        const issue = specIssue(staged.draft.spec, data);
-        if (issue) throw invalid(issue);
+        const mismatch = destinationIssue(
+          data,
+          staged.review.spec,
+          staged.draft.pdf,
+        );
+        if (mismatch !== staged.review.acknowledgedMismatch)
+          throw invalid(
+            "The destination account details changed. Review the statement again.",
+          );
       }
       const synthetic = "spec" in body ? extract(data, body.spec) : undefined;
       const review = staged
-        ? makeReview(staged.review.extraction, staged.draft.spec, data)
+        ? makeReview(staged.review.extraction, staged.review.spec, data)
         : synthetic?.review;
       if (!review) {
         const demo = synthetic?.demo;
@@ -539,15 +614,23 @@ export function importApi(db: PrismaClient, guards: Guards, docs: ApiDocs) {
         batchId,
         importedAt: new Date().toISOString(),
       });
-      return typeof saved === "string"
-        ? saved
-        : {
-            ...saved,
-            result: {
-              id: batchId,
-              posted: saved.data.transactions.length - data.transactions.length,
-            },
-          };
+      if (typeof saved === "string") return saved;
+      const posted = saved.data.transactions.length - data.transactions.length;
+      const duplicates =
+        saved.data.importBatches.find((batch) => batch.id === batchId)
+          ?.skippedDuplicates ?? 0;
+      const covered =
+        (staged?.review.summary.extracted ?? rows.length) +
+        (staged?.review.summary.completeness?.excludedByMapping ?? 0);
+      return {
+        ...saved,
+        result: {
+          id: batchId,
+          posted,
+          duplicates,
+          excluded: covered - posted - duplicates,
+        },
+      };
     },
     201,
   );

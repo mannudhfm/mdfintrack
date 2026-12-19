@@ -128,6 +128,71 @@
   border-color: var(--violet);
   background: var(--hover);
 }
+.statement-analysis,
+.statement-destination {
+  display: grid;
+  gap: 12px;
+}
+.statement-analysis-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr));
+  gap: 8px;
+}
+.statement-analysis-facts > div {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--hover);
+}
+.statement-analysis-facts dt {
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+.statement-analysis-facts dd {
+  margin: 3px 0 0;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+.statement-destination > label {
+  max-width: 420px;
+}
+.statement-posting-account {
+  display: grid;
+  align-content: start;
+  justify-items: start;
+  gap: 5px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.statement-posting-account dt,
+.statement-posting-account small {
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+.statement-posting-account dd {
+  font-weight: 650;
+}
+.statement-session-warning {
+  position: sticky;
+  top: calc(67px + env(safe-area-inset-top, 0px));
+  z-index: 3;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-color: var(--violet);
+}
+.statement-account-warning {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--violet);
+  border-inline-start-width: 4px;
+  border-radius: 10px;
+  background: var(--hover);
+}
 .statement-preview {
   max-width: 100%;
   overflow-x: auto;
@@ -151,10 +216,50 @@
   background: var(--hover);
 }
 .import-review-table {
-  min-width: 970px;
+  min-width: 860px;
 }
 .import-review-table :is(th, td) {
-  padding-inline: 5px;
+  padding-inline: 8px;
+}
+.import-review-table td {
+  vertical-align: top;
+}
+.import-review-table td:nth-child(5) {
+  width: 12rem;
+}
+.review-merchant {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  min-width: 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.import-row-classification {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+.import-row-classification select {
+  inline-size: 100%;
+  min-inline-size: 0;
+  padding: 5px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: inherit;
+  background: var(--bg);
+}
+.import-row-classification select:focus-visible {
+  outline: 2px solid var(--violet);
+  outline-offset: 2px;
+}
+.import-review-table tr[data-excluded="true"],
+.transaction-mobile-card[data-excluded="true"] {
+  background: var(--hover);
+}
+.import-review-table small {
+  display: block;
+  color: var(--muted);
 }
 .review-row-actions .button {
   font-size: 0.75rem;

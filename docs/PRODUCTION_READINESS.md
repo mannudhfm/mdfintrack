@@ -33,12 +33,25 @@ If registration returns HTTP 500, use the response's `error.requestId` to locate
 
 The backend can log recognized database codes alongside the request ID. `42P01` or `P2021` indicates a missing table, `42501` indicates insufficient privileges, and `P2028` indicates a transaction error. Share the request ID and these codes when investigating. Keep database URLs, passwords, cookies, and CSRF tokens private.
 
+### Apply runtime grants on Neon
+
+Use the [Neon runtime grant script](../backend/scripts/neon-runtime-permissions.sql) for `neondb` on the branch that backs the Render service. Run each section as a selection in VS Code SQLTools with **SQLTools: Run Query**. Include both dollar-quote delimiters and the final semicolon when selecting a `DO` block. [SQLTools query execution](https://vscode-sqltools.mteixeira.dev/en/features/executing-queries.html)
+
+1. Connect directly as `migration_user` with SSL and run **A**. Confirm `neondb`, `migration_user`, and database owner `neondb_owner`. Expect `runtime_connect`, `runtime_schema_usage`, `migration_schema_usage`, and `migration_schema_create` to be true. Expect `runtime_database_create` and `runtime_schema_create` to be false.
+2. If the database flags differ, run **B1** as `neondb_owner`. If the schema flags differ, run **B2** as the reported schema owner. For `pg_database_owner`, connect as `neondb_owner`. If the schema is owned by `migration_user`, use that connection for **B2**. Then rerun **A** on the `migration_user` connection. Skip both owner blocks when all flags already match.
+3. Run **C** on the `migration_user` connection. The block rolls back if an expected object is missing, ownership differs, or effective grants violate the policy. If it raises an exception, keep the error text and resolve the reported grant or ownership issue before retrying.
+4. Run the three **D** queries. Expect 28 ordinary application tables with read, insert, update, and delete; `audit_log` with read and insert only; and `_prisma_migrations` with all permissions shown as false. Expect `verify_refund_total`, `verify_loan_payment`, and `gen_random_uuid` to allow execute, with zero sequences in the current migration.
+5. Retry **Create account** on the deployed app. A successful `POST /api/v1/auth/register` returns HTTP 201. PostgreSQL applies the grants without a backend redeploy.
+
+Future migrations executed as `migration_user` should grant permissions explicitly on each new application table and helper function. For example, grant `USAGE` on a specific sequence if an application default calls `nextval`. Keep audit tables append-only for the runtime role and Prisma history private. Update the script's application object list when adding objects to the policy. [PostgreSQL default privileges](https://www.postgresql.org/docs/17/sql-alterdefaultprivileges.html)
+
 ## Operational acceptance
 
 - [ ] Point the process monitor at `/api/v1/health` and the traffic router at `/api/v1/ready`. Check readiness recovery and graceful shutdown on the intended host.
 - [ ] Connect structured error monitoring using request IDs. Confirm filtering for session material, secrets, and financial values before sending logs to a service.
 - [ ] Review residual security findings and large-ledger performance against the intended usage. Confirm intentionally scoped browser coverage and test Safari and representative devices when available.
 - [ ] Route a statement workflow to the same API process from upload through confirmation. Validate worker memory, upload saturation, and timeouts under expected demand. Document the supported generic formats and require sanitized fixtures before claiming support for particular bank layouts. [Statement import](STATEMENT_IMPORT.md)
+- [ ] Deploy the compiled backend and frontend from the same revision because statement review uses new draft fields. Run the fictional 61-row workflow, the corrected-candidate workflow, and the encrypted and mixed PDF workflows on a controlled deployment. Verify the worker can load its Linux Canvas binary, PDF.js assets, and local OCR model before enabling real uploads. Confirm the service resource metrics stay within its existing limit. [Render native runtimes](https://render.com/docs/native-runtimes)
 - [ ] Verify the PDF child with the pinned native Canvas binary and local OCR assets on the target host. Measure combined API and worker RSS and CPU under realistic OCR load before certifying a 512 MiB deployment. Run the worker with a restricted service identity, network egress controls, and host resource limits. [PDF measurements](PERFORMANCE.md#pdf-extraction)
 - [ ] Verify representative bank layouts, low-quality scans, real Safari, and physical-device interactions. Keep the 10 MiB restore cap and process-local draft and throttling behavior in the operating limits until a separately approved deployment design addresses them. Any external provider activation requires its own approval, consent, and spend-control verification. [Bank compatibility](STATEMENT_IMPORT.md#bank-compatibility)
 - [ ] Sign off on deployment, rollback, and recovery ownership. [Security review](SECURITY_REVIEW.md)

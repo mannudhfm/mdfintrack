@@ -1,10 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
+import type { Logger } from "pino";
 import type { StatementSpec } from "../../../frontend/src/features/statement-import/statement-fixtures.js";
 import type { PdfJobStatus } from "../../../frontend/src/features/statement-import/upload-contract.js";
 import { ApiError, invalid } from "../http/errors.js";
-import type { statementDrafts } from "./drafts.js";
-import { previewTables } from "./normalize.js";
+import { STATEMENT_DRAFT_TTL_MS, type statementDrafts } from "./drafts.js";
+import { normalizeTable, previewTables } from "./normalize.js";
 import { extractPdf } from "./pdf-extract.js";
+import { StatementError } from "./table.js";
 import type { PdfLimits } from "./pdf-limits.js";
 
 type Owner = { workspaceId: string; sessionId: string };
@@ -38,6 +40,8 @@ const matches = (job: Job, owner: Owner) =>
 export function pdfJobs(
   drafts: ReturnType<typeof statementDrafts>,
   limits: PdfLimits,
+  logger: Logger,
+  development: boolean,
 ) {
   const jobs = new Map<string, Job>();
   const recent = new Map<string, { expires: number; count: number }>();
@@ -76,6 +80,7 @@ export function pdfJobs(
   function run(job: Job, password?: string) {
     if (active >= limits.concurrentJobs) throw busy();
     active++;
+    const started = performance.now();
     job.status = {
       id: job.id,
       state: "extracting",
@@ -94,6 +99,14 @@ export function pdfJobs(
       limits,
     )
       .then((result) => {
+        if (result.kind === "failed")
+          logger.info(
+            {
+              code: result.code,
+              elapsedMs: Math.round(performance.now() - started),
+            },
+            "PDF extraction did not finish",
+          );
         if (job.controller.signal.aborted) return;
         if (result.kind === "password") {
           if (job.attempts >= 3)
@@ -111,6 +124,35 @@ export function pdfJobs(
           return;
         }
         if (result.kind === "failed") return fail(job, result.issue);
+        const diagnostic = result.layout.diagnostics;
+        if (diagnostic) {
+          logger.info(
+            {
+              parser: result.layout.parser,
+              pages: result.layout.pages,
+              processed: diagnostic.pages.length,
+              usableTextPages: diagnostic.pages.filter(
+                (page) => page.method === "text" && page.candidates > 0,
+              ).length,
+              ocrAttempted: diagnostic.pages.filter((page) => page.ocrAttempted)
+                .length,
+              candidates: diagnostic.pages.reduce(
+                (total, page) => total + page.candidates,
+                0,
+              ),
+              omittedPages: result.layout.omittedPages.length,
+              unparsedRegions: diagnostic.unparsed.length,
+              elapsedMs: Math.round(performance.now() - started),
+              peakRssKiB: result.peakRssKiB,
+            },
+            "PDF extraction completed",
+          );
+          if (development)
+            logger.debug(
+              { pages: diagnostic.pages },
+              "PDF page extraction counts",
+            );
+        }
         clearRaw(job);
         const uploadId = drafts.add({
           workspaceId: job.workspaceId,
@@ -122,7 +164,7 @@ export function pdfJobs(
           pdf: result.layout,
         });
         job.status = { id: job.id, state: "ready", uploadId };
-        changeTimer(job, 15 * 60_000);
+        changeTimer(job, STATEMENT_DRAFT_TTL_MS);
       })
       .catch(() => {
         if (!job.controller.signal.aborted)
@@ -183,14 +225,27 @@ export function pdfJobs(
       const { status } = get(id, owner);
       if (status.state !== "ready") return status;
       const draft = drafts.get(status.uploadId, owner);
+      const sheets = previewTables(draft.tables);
+      let analysis;
+      try {
+        const { summary } = normalizeTable(
+          draft.tables,
+          sheets[0]!.mapping,
+          draft.spec.type === "credit",
+          { period: draft.spec.period, pdf: draft.pdf },
+        );
+        analysis = {
+          dateRange: summary.dateRange,
+          statementPeriod: summary.statementPeriod,
+          reconciliation: summary.completeness?.status,
+        };
+      } catch (error) {
+        if (!(error instanceof StatementError)) throw error;
+      }
       return {
         id,
         state: "ready",
-        preview: {
-          uploadId: draft.id,
-          sheets: previewTables(draft.tables),
-          pdf: draft.pdf,
-        },
+        preview: { uploadId: draft.id, sheets, pdf: draft.pdf, analysis },
       };
     },
     password(id: string, owner: Owner, password: string) {

@@ -100,7 +100,10 @@ export function createApp({
       express.json({ limit: "128kb" }),
       coreApi(auth.db, middleware, docs),
     );
-    app.use("/api/v1", advancedApi(auth.db, middleware, docs));
+    app.use(
+      "/api/v1",
+      advancedApi(auth.db, middleware, docs, logger, development),
+    );
   }
   if (development) {
     app.get("/api/v1/openapi.json", (_req, res) => res.json(docs.doc));

@@ -255,12 +255,17 @@ export const financeApi = workspaceApi.injectEndpoints({
     }),
     reviewStatement: builder.mutation<
       ApiEnvelope<ReviewResponse>,
-      { id: string; mapping: StatementMapping }
+      {
+        id: string;
+        mapping: StatementMapping;
+        destinationAccountId?: string;
+        acknowledgeAccountMismatch?: boolean;
+      }
     >({
-      query: ({ id, mapping }) => ({
+      query: ({ id, mapping, ...destination }) => ({
         url: "imports/extract/" + encodeURIComponent(id) + "/review",
         method: "POST",
-        body: mapping,
+        body: { ...mapping, ...destination },
       }),
     }),
     discardStatement: builder.mutation<void, string>({

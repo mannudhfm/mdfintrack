@@ -766,7 +766,18 @@ async function verifyAdvancedWorkflows(page: Page) {
 
   await visit(page, "/import");
   await waitRoute(page, "Statement Import");
-  await button("Use demo statement").click();
+  await button("Extract statement").waitFor();
+  assert(await button("Extract statement").isDisabled());
+  assert.equal(
+    await button("Upload PDF, CSV or XLSX").getAttribute("aria-pressed"),
+    "true",
+  );
+  await button("Use a synthetic fixture").click();
+  assert.equal(
+    await page.getByLabel("Select statement file", { exact: true }).count(),
+    0,
+  );
+  await button("Run sample import").click();
   await button("Continue to classification").click();
   await button("Review transactions").click();
   await button("Review confirmation").click();
@@ -783,7 +794,10 @@ async function verifyAdvancedWorkflows(page: Page) {
   report("server-reviewed synthetic statement import and undo");
 
   await button("Start another import").click();
-  await button("Upload PDF, CSV or XLSX").click();
+  assert.equal(
+    await button("Upload PDF, CSV or XLSX").getAttribute("aria-pressed"),
+    "true",
+  );
   const input = page.getByLabel("Select statement file", { exact: true });
   await input.setInputFiles({
     name: "synthetic.pdf",
@@ -818,6 +832,12 @@ async function verifyAdvancedWorkflows(page: Page) {
   await button("Validate mapped rows").click();
   await button("Continue to classification").click();
   await button("Review transactions").click();
+  await page.getByText("Source file synthetic.csv", { exact: true }).waitFor();
+  await page
+    .getByRole("table")
+    .getByText("Synthetic browser shop", { exact: true })
+    .first()
+    .waitFor();
   assert.equal((await fetchData(page, "/imports")).data.length, 1);
   await button("Edit").filter({ visible: true }).click();
   await dialog.getByLabel("Transaction type").selectOption("expense");
@@ -911,6 +931,7 @@ async function verifyAdvancedWorkflows(page: Page) {
   await password.fill(fictionalPdfPassword);
   await dialog.getByRole("button", { name: "Unlock PDF", exact: true }).click();
   await page.getByText(/OCR used on pages 2/).waitFor({ timeout: 45_000 });
+  await page.getByText(/^Preview \d+ sample rows$/).click();
   await page.getByRole("region", { name: "Statement row preview" }).waitFor();
   assert(
     await page.evaluate(
@@ -919,7 +940,9 @@ async function verifyAdvancedWorkflows(page: Page) {
   );
   await scan(page, "PDF mapping at 320px");
   if (viewport) await page.setViewportSize(viewport);
-  await button("Validate mapped rows").click();
+  await page
+    .getByRole("button", { name: /^Review \d+ transactions?$/ })
+    .click();
   await page
     .getByText(/Compare each selected row with the original PDF/)
     .waitFor();

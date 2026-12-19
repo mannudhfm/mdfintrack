@@ -168,7 +168,11 @@ describe("synthetic statement file parsing", () => {
       expect(output.summary.rejected).toEqual([
         {
           row: 5,
+          rowId: "sheet-2-row-5",
           message: expect.stringContaining("Cached values were ignored"),
+          raw: { date: "14 Nov 2026", description: "Fictional formula" },
+          source: undefined,
+          correctable: false,
         },
       ]);
     },

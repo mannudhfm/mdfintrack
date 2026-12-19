@@ -40,6 +40,7 @@ export function useRemoteWrite() {
     revision = view?.revision,
     logical?: string,
     received?: (receipt: Receipt) => void,
+    failed?: (code: string | undefined) => void,
   ) {
     if (store.mode !== "private" || revision === undefined)
       return "Open the authorized workspace to save.";
@@ -97,8 +98,10 @@ export function useRemoteWrite() {
             ? failure.message +
               " Retry this same submission to check whether it was saved."
             : failure.message;
-      if (scope === store.getState().security.epoch)
+      if (scope === store.getState().security.epoch) {
+        failed?.(failure.code);
         store.dispatch(remoteNotice({ message, error: true }));
+      }
       return message;
     } finally {
       active.current = false;

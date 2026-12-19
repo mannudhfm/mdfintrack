@@ -81,6 +81,7 @@ export async function readPdf(
   progress: (page: number, pages: number, stage: PdfProgressStage) => void,
   limits: PdfLimits,
 ) {
+  const started = performance.now();
   const task = getDocument({
     data: new Uint8Array(raw),
     password,
@@ -139,7 +140,12 @@ export async function readPdf(
           height: item.height,
         });
       }
-      let extracted: PdfPage = { number, method: "text", fragments };
+      let extracted: PdfPage = {
+        number,
+        method: "text",
+        fragments,
+        textItems: fragments.length,
+      };
       const textRows = datedLineCount(extracted);
       const operations = await page.getOperatorList({
         annotationMode: AnnotationMode.DISABLE,
@@ -154,7 +160,11 @@ export async function readPdf(
         ];
         return width * height >= 100_000;
       });
-      if (!textRows || image) {
+      if (
+        !fragments.length ||
+        (image && (!textRows || (textRows < 3 && fragments.length < 24)))
+      ) {
+        extracted.ocrAttempted = true;
         if (++ocrPages > limits.ocrPages)
           throw new StatementError("The document exceeds the OCR page limit.");
         progress(number, doc.numPages, "ocr");
@@ -203,7 +213,7 @@ export async function readPdf(
               y: part.y / scale,
               height: part.height / scale,
             }));
-            extracted = { number, method: "ocr", fragments: scaled };
+            extracted = { ...extracted, method: "ocr", fragments: scaled };
           }
         } finally {
           canvas.width = canvas.height = 1;
@@ -214,6 +224,10 @@ export async function readPdf(
     }
     progress(doc.numPages, doc.numPages, "layout");
     const result = parsePdfLayout(pages);
+    if (result.layout.diagnostics)
+      result.layout.diagnostics.elapsedMs = Math.round(
+        performance.now() - started,
+      );
     if (result.tables[0]!.rows.length > limits.rows)
       throw new StatementError("The document exceeds the PDF row limit.");
     return result;
