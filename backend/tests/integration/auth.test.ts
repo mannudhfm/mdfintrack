@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import argon2 from "argon2";
 import request from "supertest";
 import { afterAll, beforeAll, expect, it } from "vitest";
@@ -68,6 +68,7 @@ it("registers an empty workspace, stores only token and password hashes, and ver
   )!;
   expect(sessionCookie).toContain("HttpOnly");
   expect(sessionCookie).toContain("SameSite=Lax");
+  expect(sessionCookie).toContain("Max-Age=86400;");
   const raw = sessionCookie.split(";")[0]!.split("=")[1]!;
   const saved = await suite.db.prisma.appUser.findUniqueOrThrow({
     where: { id: user.id },
@@ -135,7 +136,7 @@ it("uses generic login failures and rate limits a repeated credential", async ()
     .expect(429);
 }, 20000);
 
-it("rotates login and password sessions, denies cross-user revocation and expires idle sessions", async () => {
+it("rotates login and password sessions, denies cross-user revocation and rejects expired legacy sessions", async () => {
   const a = await suite.register(),
     b = await suite.register();
   const bSessions = await b.agent.get(auth + "/sessions").expect(200);
@@ -207,3 +208,73 @@ it("rotates login and password sessions, denies cross-user revocation and expire
   await b.agent.get(auth + "/me").expect(401);
   expect(changed.body.csrfToken).toBeTruthy();
 }, 20000);
+
+it("keeps idle sessions valid within 24 hours and rejects category edits after the deadline", async () => {
+  const { agent, csrf, user } = await suite.register();
+  const session = await suite.db.prisma.session.findFirstOrThrow({
+    where: { user_id: user.id },
+  });
+  const day = 86_400_000;
+  expect(+session.expires_at - +session.created_at).toBe(day);
+  expect(session.idle_expires_at).toEqual(session.expires_at);
+
+  const now = Date.now();
+  const deadline = new Date(now + 60_000);
+  const stillValid = new Date(+deadline - day);
+  await suite.db.prisma.session.update({
+    where: { id: session.id },
+    data: {
+      created_at: stillValid,
+      last_seen_at: stillValid,
+      authenticated_at: stillValid,
+      idle_expires_at: deadline,
+      expires_at: deadline,
+    },
+  });
+  const sessions = await agent.get(auth + "/sessions").expect(200);
+  expect(sessions.body.sessions[0].expires_at).toBe(deadline.toISOString());
+  expect(sessions.body.sessions[0].idle_expires_at).toBe(
+    deadline.toISOString(),
+  );
+
+  const { body: before } = await agent.get("/api/v1/categories").expect(200);
+  const category = before.data.find(
+    ({ name }: { name: string }) => name === "Housing",
+  );
+  expect(category).toBeDefined();
+  // Legacy sessions can still have future stored deadlines after the new limit.
+  await suite.db.prisma.session.update({
+    where: { id: session.id },
+    data: {
+      created_at: new Date(now - day - 60_000),
+      idle_expires_at: new Date(now + day),
+      expires_at: new Date(now + day),
+    },
+  });
+  const expired = await agent
+    .patch("/api/v1/categories/" + category.id)
+    .set("Origin", origin)
+    .set("X-CSRF-Token", csrf)
+    .set("If-Match", String(before.revision))
+    .set("Idempotency-Key", randomUUID())
+    .send({
+      subcategories: [
+        { id: randomUUID(), name: "Fixture room rent", archived: false },
+      ],
+    })
+    .expect(401);
+  expect(expired.body.error.code).toBe("AUTH_REQUIRED");
+  await agent
+    .post(auth + "/logout")
+    .set("Origin", origin)
+    .expect(401);
+  const after = await suite.db.prisma.workspace.findUniqueOrThrow({
+    where: { id: user.workspaceId },
+  });
+  expect(Number(after.revision)).toBe(before.revision);
+  expect(
+    await suite.db.prisma.subcategory.count({
+      where: { workspace_id: user.workspaceId, name: "Fixture room rent" },
+    }),
+  ).toBe(0);
+});

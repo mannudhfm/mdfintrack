@@ -46,6 +46,8 @@ export function useRemoteWrite() {
       return "Open the authorized workspace to save.";
     if (active.current) return "This change is being saved.";
     if (!navigator.onLine) return "You are offline. Reconnect before saving.";
+    if (store.getState().security.expired)
+      return "Your session expired. Sign in again to save.";
     if (scope !== store.getState().security.epoch)
       return "This session has changed.";
     let entry = outstanding.get(store);
@@ -88,8 +90,14 @@ export function useRemoteWrite() {
       return undefined;
     } catch (error) {
       const failure = apiError(error);
-      if (isUncertain(error) && scope === store.getState().security.epoch)
-        retries.set(identity, operation);
+      const security = store.getState().security;
+      if (scope !== security.epoch || security.expired) {
+        retries.delete(identity);
+        return security.expired
+          ? "Your session expired. Sign in again to save."
+          : "This session has changed.";
+      }
+      if (isUncertain(error)) retries.set(identity, operation);
       else retries.delete(identity);
       const message =
         failure.status === 412
@@ -98,10 +106,8 @@ export function useRemoteWrite() {
             ? failure.message +
               " Retry this same submission to check whether it was saved."
             : failure.message;
-      if (scope === store.getState().security.epoch) {
-        failed?.(failure.code);
-        store.dispatch(remoteNotice({ message, error: true }));
-      }
+      failed?.(failure.code);
+      store.dispatch(remoteNotice({ message, error: true }));
       return message;
     } finally {
       active.current = false;

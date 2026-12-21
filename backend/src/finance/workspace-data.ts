@@ -3,6 +3,7 @@ import express, { Router } from "express";
 import { z } from "zod";
 import type { PrismaClient } from "../generated/prisma/client.js";
 import { starterCategories } from "../auth/router.js";
+import { activeSession } from "../auth/security.js";
 import { ApiError, conflict, input, invalid } from "../http/errors.js";
 import type { ApiDocs } from "../http/openapi.js";
 import {
@@ -254,10 +255,8 @@ export function workspaceDataApi(
             const active = await tx.session.count({
               where: {
                 id: sessionId,
-                revoked_at: null,
+                ...activeSession(now),
                 authenticated_at: { gte: recent },
-                expires_at: { gt: now },
-                idle_expires_at: { gt: now },
               },
             });
             if (!active)

@@ -14,6 +14,7 @@ const root = "/api/v1/";
 
 async function pdfRequest<T>(store: Store, path: string, options: RequestInit) {
   const original = store.getState().security;
+  if (original.expired) throw new Error("Sign in again to continue.");
   const current = () => {
     if (store.getState().security.epoch !== original.epoch)
       throw new Error("Your session changed. Upload the statement again.");

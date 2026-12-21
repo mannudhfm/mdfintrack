@@ -12,8 +12,14 @@ export interface AuthConfig {
   secret: string;
   secure: boolean;
 }
-export const idleMs = 30 * 60_000;
-export const sessionMs = 7 * 24 * 60 * 60_000;
+export const sessionMs = 24 * 60 * 60_000;
+export const activeSession = (now: Date) => ({
+  revoked_at: null,
+  created_at: { gt: new Date(+now - sessionMs) },
+  // Retain the stored deadline for older sessions so expired sessions stay expired.
+  idle_expires_at: { gt: now },
+  expires_at: { gt: now },
+});
 const csrfMs = 2 * 60 * 60_000;
 export const tokenHash = (value: string) =>
   createHash("sha256").update(value).digest();

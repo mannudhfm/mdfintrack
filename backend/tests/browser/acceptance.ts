@@ -1421,19 +1421,36 @@ try {
     "stopped backend blocks private writes and reconnects without a local fallback",
   );
 
+  await visit(second, "/categories");
+  await waitRoute(second, "Categories");
+  await second
+    .getByRole("button", { name: "Add category", exact: true })
+    .click();
+  const categoryEditor = second.getByRole("dialog");
+  await categoryEditor.getByLabel("Category name").fill("Expired save fixture");
+  await categoryEditor.getByRole("button", { name: "Add subcategory" }).click();
+  await categoryEditor.getByLabel("Subcategory 1").fill("Fixture room rent");
   const now = Date.now();
+  const day = 86_400_000;
   await fixture.db.prisma.session.updateMany({
     where: { user_id: migratedUser.user.id, revoked_at: null },
     data: {
-      created_at: new Date(now - 6 * 60_000),
-      authenticated_at: new Date(now - 5 * 60_000),
-      last_seen_at: new Date(now - 4 * 60_000),
+      created_at: new Date(now - day - 60_000),
+      authenticated_at: new Date(now - day - 60_000),
+      last_seen_at: new Date(now - day - 60_000),
+      expires_at: new Date(now - 60_000),
       idle_expires_at: new Date(now - 60_000),
     },
   });
-  await second
-    .getByRole("link", { name: "All Transactions", exact: true })
+  const expiredSave = second.waitForResponse(
+    (response) =>
+      response.url().endsWith("/api/v1/categories") &&
+      response.request().method() === "POST",
+  );
+  await categoryEditor
+    .getByRole("button", { name: "Save category", exact: true })
     .click();
+  assert.equal((await expiredSave).status(), 401);
   await waitRoute(second, "Your session expired");
   assert.equal(
     await second.getByText("Mango Grove Hall", { exact: true }).count(),
@@ -1443,7 +1460,20 @@ try {
     (await second.request.get(web + "/api/v1/workspace")).status(),
     401,
   );
-  report("idle session expiration clears the protected workspace");
+  await second.getByLabel("Email").fill(migratedUser.email);
+  await second.getByLabel("Password", { exact: true }).fill(demoPassword);
+  await second.getByRole("button", { name: "Sign in", exact: true }).click();
+  await waitRoute(second, "Categories");
+  assert.equal(new URL(second.url()).pathname, "/categories");
+  const { data: categories } = await fetchData(second, "/categories");
+  assert(
+    categories.every(
+      ({ name }: { name: string }) => name !== "Expired save fixture",
+    ),
+  );
+  report(
+    "expired category save is rejected and sign-in returns without replaying it",
+  );
   if (scanAccessibility) {
     assert.equal(accessibility.length, 0, accessibility.join("\n"));
     report("WCAG 2.0 and 2.1 A and AA automated accessibility checks");

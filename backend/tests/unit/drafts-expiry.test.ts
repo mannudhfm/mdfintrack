@@ -20,11 +20,24 @@ it("rejects expired reviews even if the cleanup timer has not run yet", () => {
       tables: [],
     });
     expect(() => drafts.get(id, { ...owner, sessionId: "another" })).toThrow(
-      "unavailable",
+      expect.objectContaining({
+        status: 404,
+        code: "STATEMENT_DRAFT_UNAVAILABLE",
+      }),
     );
-    vi.setSystemTime(Date.now() + 15 * 60_000);
-    expect(() => drafts.get(id, owner)).toThrow("expired");
-    expect(() => drafts.get(id, owner)).toThrow("unavailable");
+    const deadline = Date.now() + 60 * 60_000;
+    vi.setSystemTime(deadline - 1);
+    expect(drafts.get(id, owner).digest).toBe("fictional");
+    vi.setSystemTime(deadline);
+    expect(() => drafts.get(id, owner)).toThrow(
+      expect.objectContaining({ status: 410, code: "STATEMENT_EXPIRED" }),
+    );
+    expect(() => drafts.get(id, owner)).toThrow(
+      expect.objectContaining({
+        status: 404,
+        code: "STATEMENT_DRAFT_UNAVAILABLE",
+      }),
+    );
   } finally {
     vi.useRealTimers();
   }

@@ -6,7 +6,7 @@ import type { Prisma, PrismaClient } from "../generated/prisma/client.js";
 import { ApiError, input, missing, requestId } from "../http/errors.js";
 import type { ApiDocs } from "../http/openapi.js";
 import {
-  idleMs,
+  activeSession,
   rateLimit,
   security,
   sessionMs,
@@ -95,6 +95,7 @@ function audit(
 
 async function issue(tx: Prisma.TransactionClient, userId: string, now: Date) {
   const token = randomBytes(32).toString("base64url");
+  const expiresAt = new Date(+now + sessionMs);
   await tx.session.create({
     data: {
       user_id: userId,
@@ -102,8 +103,8 @@ async function issue(tx: Prisma.TransactionClient, userId: string, now: Date) {
       created_at: now,
       last_seen_at: now,
       authenticated_at: now,
-      idle_expires_at: new Date(+now + idleMs),
-      expires_at: new Date(+now + sessionMs),
+      idle_expires_at: expiresAt,
+      expires_at: expiresAt,
     },
   });
   return token;
@@ -121,19 +122,16 @@ export function createAuth(
   const active = async (token?: string) => {
     if (!token) return null;
     const now = new Date();
+    const valid = activeSession(now);
     const session = await db.session.findFirst({
       where: {
         token_hash: tokenHash(token),
-        revoked_at: null,
-        idle_expires_at: { gt: now },
-        expires_at: { gt: now },
+        ...valid,
       },
       select: {
         id: true,
         user_id: true,
-        idle_expires_at: true,
         last_seen_at: true,
-        expires_at: true,
         app_user: {
           select: {
             name: true,
@@ -156,26 +154,14 @@ export function createAuth(
       const updated = await db.session.updateMany({
         where: {
           id: session.id,
-          revoked_at: null,
-          idle_expires_at: { gt: now },
-          expires_at: { gt: now },
+          ...valid,
           last_seen_at: session.last_seen_at,
         },
-        data: {
-          last_seen_at: now,
-          idle_expires_at: new Date(
-            Math.min(+now + idleMs, +session.expires_at),
-          ),
-        },
+        data: { last_seen_at: now },
       });
       if (!updated.count) {
         const stillActive = await db.session.count({
-          where: {
-            id: session.id,
-            revoked_at: null,
-            idle_expires_at: { gt: now },
-            expires_at: { gt: now },
-          },
+          where: { id: session.id, ...activeSession(new Date()) },
         });
         if (!stillActive) return null;
       }
@@ -196,8 +182,7 @@ export function createAuth(
     if (req.get("origin")) guards.checkOrigin(req);
     res.json({ csrfToken: guards.csrf(res, guards.sessionToken(req)) });
   });
-  router.use(csrfWrite);
-  router.post("/register", async (req, res) => {
+  router.post("/register", csrfWrite, async (req, res) => {
     limit("register:" + req.ip, 5);
     const body = input(registerSchema, req.body);
     const hash = await argon2.hash(body.password, argon);
@@ -250,7 +235,7 @@ export function createAuth(
       csrfToken: guards.setSession(res, result.token),
     });
   });
-  router.post("/login", async (req, res) => {
+  router.post("/login", csrfWrite, async (req, res) => {
     limit("login-ip:" + req.ip, 20);
     const body = input(loginSchema, req.body);
     limit("login-email:" + tokenHash(body.email).toString("hex"), 8);
@@ -301,7 +286,7 @@ export function createAuth(
       csrfToken: guards.setSession(res, token),
     });
   });
-  router.use(requireAuth);
+  router.use(requireAuth, csrfWrite);
   router.get("/me", (_req, res) => {
     const { id, workspaceId, name, email } = principal(res);
     res.json({ user: { id, workspaceId, name, email } });
@@ -325,9 +310,7 @@ export function createAuth(
         where: {
           id: actor.sessionId,
           user_id: actor.id,
-          revoked_at: null,
-          expires_at: { gt: now },
-          idle_expires_at: { gt: now },
+          ...activeSession(now),
         },
         data: { authenticated_at: now },
       });
@@ -386,9 +369,7 @@ export function createAuth(
     const rows = await db.session.findMany({
       where: {
         user_id: actor.id,
-        revoked_at: null,
-        idle_expires_at: { gt: now },
-        expires_at: { gt: now },
+        ...activeSession(now),
       },
       orderBy: { last_seen_at: "desc" },
       select: {
@@ -402,6 +383,13 @@ export function createAuth(
     res.json({
       sessions: rows.map((row) => ({
         ...row,
+        expires_at: new Date(
+          Math.min(
+            +row.expires_at,
+            +row.idle_expires_at,
+            +row.created_at + sessionMs,
+          ),
+        ),
         current: row.id === actor.sessionId,
       })),
     });

@@ -94,13 +94,20 @@ const details = z.object({
 const token = z.object({ csrfToken: z.string().min(1) });
 export function apiError(error: unknown) {
   const value = error as FetchBaseQueryError | undefined;
-  const status = value?.status;
+  const status =
+    value?.status === "PARSING_ERROR" && value.originalStatus === 401
+      ? 401
+      : value?.status;
   const body = details.safeParse(
     value && "data" in value ? value.data : undefined,
   );
   return {
     status,
-    code: body.success ? body.data.error.code : undefined,
+    code: body.success
+      ? body.data.error.code
+      : status === 401
+        ? "AUTH_REQUIRED"
+        : undefined,
     message:
       status === "FETCH_ERROR" ||
       status === "TIMEOUT_ERROR" ||
@@ -109,7 +116,9 @@ export function apiError(error: unknown) {
         ? "Could not reach MD FinTrack. Check your connection and try again."
         : body.success
           ? body.data.error.message
-          : "The request could not be completed.",
+          : status === 401
+            ? "Sign in to continue."
+            : "The request could not be completed.",
   };
 }
 export function isUncertain(error: unknown) {
@@ -126,6 +135,7 @@ const raw = fetchBaseQuery({
   timeout: 20_000,
 });
 const changed = { status: "CUSTOM_ERROR", error: "Session changed" } as const;
+const signedOut = { status: 401, data: null } as const;
 const base: BaseQueryFn<
   string | FetchArgs,
   unknown,
@@ -135,6 +145,8 @@ const base: BaseQueryFn<
     (api.getState() as { security: typeof initialSecurity }).security;
   const epoch = current().epoch;
   const request = typeof args === "string" ? { url: args } : args;
+  const signingIn = ["auth/login", "auth/register"].includes(request.url);
+  if (current().expired && !signingIn) return { error: signedOut };
   const write =
     request.method && !["GET", "HEAD", "OPTIONS"].includes(request.method);
   async function csrf() {
@@ -178,6 +190,7 @@ const base: BaseQueryFn<
   if (current().epoch !== epoch) return { error: changed };
   if (
     apiError(result.error).code === "AUTH_REQUIRED" &&
+    !signingIn &&
     current().authenticated
   ) {
     api.dispatch(sessionBoundary(true));
@@ -190,7 +203,7 @@ const base: BaseQueryFn<
     ))
       operation.abort();
     api.dispatch(workspaceApi.util.resetApiState());
-    return { error: changed };
+    return { error: signedOut };
   }
   if (!result.error) {
     if (
@@ -198,11 +211,7 @@ const base: BaseQueryFn<
       sessionSchema.safeParse(result.data).success
     )
       api.dispatch(security.actions.sessionSeen());
-    if (
-      ["auth/login", "auth/register", "auth/change-password"].includes(
-        request.url,
-      )
-    ) {
+    if (signingIn || request.url === "auth/change-password") {
       const parsed = token.safeParse(result.data);
       if (parsed.success)
         api.dispatch(security.actions.csrfReceived(parsed.data.csrfToken));
