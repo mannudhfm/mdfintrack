@@ -71,9 +71,11 @@ it("suggests exact catalog and specific description matches without resolving am
     source: "Built-in merchant mapping",
     reviewRequired: true,
   });
-  expect(
-    suggest(sample("salary credit November", "credit"), account),
-  ).toMatchObject({ type: "income", source: "Description rule" });
+  for (const label of ["salary credit November", "salary CR November"])
+    expect(suggest(sample(label, "credit"), account)).toMatchObject({
+      type: "income",
+      source: "Description rule",
+    });
   expect(
     suggest(sample("UPI/123456789/SWIGGY/swiggyfake@upi"), account).categoryId,
   ).toBeUndefined();

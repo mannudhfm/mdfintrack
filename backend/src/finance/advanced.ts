@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { Router } from "express";
+import type { Logger } from "pino";
 import { z } from "zod";
 import type { PrismaClient } from "../generated/prisma/client.js";
 import { input, invalid, conflict, missing } from "../http/errors.js";
@@ -236,7 +237,14 @@ function buildReport(data: Dataset, q: z.infer<typeof reportQuery>) {
   };
 }
 
-export function advancedApi(db: PrismaClient, guards: Guards, docs: ApiDocs) {
+export function advancedApi(
+  db: PrismaClient,
+  guards: Guards,
+  docs: ApiDocs,
+  logger: Logger,
+  development: boolean,
+  draftSecret: string,
+) {
   const router = Router();
   const { read, write, view } = financeRoutes(router, db, guards, docs);
   read(
@@ -565,7 +573,7 @@ export function advancedApi(db: PrismaClient, guards: Guards, docs: ApiDocs) {
     201,
   );
 
-  router.use(importApi(db, guards, docs));
+  router.use(importApi(db, guards, docs, logger, development, draftSecret));
 
   read(
     "/budgets",

@@ -35,10 +35,17 @@ import type {
 import type { StatementSpec } from "@/features/statement-import/statement-fixtures";
 import type {
   ExtractionSummary,
+  PdfJobStatus,
   SpreadsheetFormat,
   StatementMapping,
   UploadPreview,
 } from "@/features/statement-import/upload-contract";
+
+import type {
+  SavedPdfProgress,
+  SavedPdfReview,
+  SavedPdfSummary,
+} from "@/features/statement-import/saved-pdf-contract";
 
 const projection = z.object({
   revision: z.number().int().nonnegative().safe(),
@@ -233,6 +240,43 @@ export const financeApi = workspaceApi.injectEndpoints({
       query: (month) => ({ url: "reminders", params: { month } }),
       providesTags: ["WorkspaceView"],
     }),
+    savedPdf: builder.query<SavedPdfSummary | null, void>({
+      query: () => "imports/saved-pdf",
+    }),
+    resumePdf: builder.mutation<
+      { review: SavedPdfReview; job: PdfJobStatus },
+      string
+    >({
+      query: (id) => ({
+        url: "imports/saved-pdf/" + encodeURIComponent(id) + "/resume",
+        method: "POST",
+      }),
+    }),
+    savePdf: builder.mutation<
+      SavedPdfSummary,
+      {
+        id: string;
+        version: number;
+        requestId: string;
+        progress: SavedPdfProgress;
+      }
+    >({
+      query: ({ id, ...body }) => ({
+        url: "imports/saved-pdf/" + encodeURIComponent(id),
+        method: "PATCH",
+        body,
+      }),
+    }),
+    deleteSavedPdf: builder.mutation<
+      void,
+      Pick<SavedPdfSummary, "id" | "version">
+    >({
+      query: ({ id, version }) => ({
+        url: "imports/saved-pdf/" + encodeURIComponent(id),
+        method: "DELETE",
+        body: { version },
+      }),
+    }),
     uploadStatement: builder.mutation<
       UploadPreview,
       {
@@ -255,12 +299,17 @@ export const financeApi = workspaceApi.injectEndpoints({
     }),
     reviewStatement: builder.mutation<
       ApiEnvelope<ReviewResponse>,
-      { id: string; mapping: StatementMapping }
+      {
+        id: string;
+        mapping: StatementMapping;
+        destinationAccountId?: string;
+        acknowledgeAccountMismatch?: boolean;
+      }
     >({
-      query: ({ id, mapping }) => ({
+      query: ({ id, mapping, ...destination }) => ({
         url: "imports/extract/" + encodeURIComponent(id) + "/review",
         method: "POST",
-        body: mapping,
+        body: { ...mapping, ...destination },
       }),
     }),
     discardStatement: builder.mutation<void, string>({

@@ -15,7 +15,7 @@ export function createApiFixture(
   const db = createDatabase(testDatabaseUrl(process.env.TEST_DATABASE_URL));
   const users = new Map<string, string>();
   const requests = new Set<string>();
-  const app = createApp({
+  const appConfig = {
     checkDatabase: async () => {},
     logger: pino({ level: "silent" }),
     development,
@@ -25,7 +25,8 @@ export function createApiFixture(
       secret: randomBytes(32).toString("hex"),
       secure,
     },
-  });
+  };
+  const app = createApp(appConfig);
   async function verify() {
     const connection = await db.pool.connect();
     try {
@@ -154,6 +155,7 @@ export function createApiFixture(
   }
   return {
     app,
+    restartApp: () => createApp(appConfig),
     db,
     verify,
     register,

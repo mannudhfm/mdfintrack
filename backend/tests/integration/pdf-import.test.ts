@@ -7,11 +7,14 @@ import type {
   PdfJobStatus,
   UploadPreview,
 } from "../../../frontend/src/features/statement-import/upload-contract.js";
+import { purgeExpiredSavedPdfs } from "../../src/statements/saved-pdf.js";
 import { createApiFixture, demoPassword, origin } from "../support/api.js";
 import { api, asset, write, type Member } from "../support/finance.js";
 import {
+  changingLayoutStatement,
   fictionalPdfPassword,
   pdfStatement,
+  wrappedHeadingStatement,
 } from "../support/pdf-statements.js";
 import { workbook } from "../support/statements.js";
 
@@ -72,6 +75,407 @@ const review = (owner: Member, preview: UploadPreview) =>
     "/imports/extract/" + preview.uploadId + "/review",
     preview.sheets[0]!.mapping,
   );
+
+it(
+  "scopes, versions, encrypts and discards saved PDF drafts without changing the ledger",
+  { timeout: 60_000 },
+  async () => {
+    const owner = await createOwner();
+    const stranger = await suite.register();
+    const draftId = randomUUID();
+    const path = "/imports/saved-pdf/" + draftId;
+    const file = await wrappedHeadingStatement().file;
+    const response = await owner.agent
+      .post(jobs)
+      .query({ ...query, draftId })
+      .set("Origin", origin)
+      .set("X-CSRF-Token", owner.csrf)
+      .set("X-Statement-Name", "Fictional.pdf")
+      .type("application/octet-stream")
+      .send(file)
+      .expect(202);
+    expect(response.body.savedDraft).toMatchObject({
+      id: draftId,
+      version: 0,
+      selectedCount: 0,
+    });
+    const row = await suite.db.prisma.savedPdfDraft.findFirstOrThrow({
+      where: { workspace_id: owner.user.workspaceId, id: draftId },
+    });
+    expect(Buffer.from(row.file_bytes).subarray(0, 5).toString()).not.toBe(
+      "%PDF-",
+    );
+    expect(
+      Buffer.from(row.review_bytes).includes(Buffer.from("Fictional.pdf")),
+    ).toBe(false);
+    await stranger.agent.get(api + "/imports/saved-pdf").expect(200, null);
+    await stranger.agent.get(api + path + "/source").expect(404);
+    await stranger.agent
+      .post(api + path + "/resume")
+      .set("Origin", origin)
+      .set("X-CSRF-Token", stranger.csrf)
+      .expect(404);
+    const ready = await status(owner, response.body.id);
+    if (ready.state !== "ready")
+      throw Error("Saved PDF fixture did not extract");
+    const { data } = (await review(owner, ready.preview).expect(200)).body;
+    const rowToSave = data.rows.find(
+      (item: { direction: string }) => item.direction === "debit",
+    );
+    const save = {
+      version: 0,
+      requestId: randomUUID(),
+      progress: {
+        accountId: "bank",
+        mapping: ready.preview.sheets[0]!.mapping,
+        reviewRevision: 1,
+        edits: [
+          {
+            rowId: rowToSave.rowId,
+            anchor: rowToSave.sourceAnchor,
+            selected: true,
+            classStatus: "Reviewed",
+            type: "expense",
+            categoryId: "category-food-groceries",
+            subcategoryId: "",
+            eventId: "",
+            counterpartId: "",
+            originalId: "",
+            keepSeparate: false,
+          },
+        ],
+      },
+    };
+    const updated = (await write(owner, "patch", path, save).expect(200)).body;
+    expect(updated).toMatchObject({ version: 1, selectedCount: 1 });
+    await write(owner, "patch", path, save).expect(200, updated);
+    await write(owner, "patch", path, {
+      ...save,
+      requestId: randomUUID(),
+    }).expect(409);
+    await write(stranger, "patch", path, save).expect(404);
+    await owner.agent
+      .get(api + "/workspace")
+      .expect(200)
+      .expect(({ body }) => {
+        expect(body.revision).toBe(1);
+      });
+    const second = request.agent(suite.restartApp());
+    const csrf = (await second.get(api + "/auth/csrf").expect(200)).body
+      .csrfToken as string;
+    const login = await second
+      .post(api + "/auth/login")
+      .set("Origin", origin)
+      .set("X-CSRF-Token", csrf)
+      .send({ email: owner.email, password: demoPassword })
+      .expect(200);
+    const reopened = {
+      ...owner,
+      agent: second,
+      csrf: login.body.csrfToken as string,
+    };
+    const resumed = (
+      await write(reopened, "post", path + "/resume").expect(202)
+    ).body;
+    expect(resumed.review.summary).toMatchObject({
+      id: draftId,
+      version: 1,
+      selectedCount: 1,
+    });
+    expect(resumed.review.progress.edits).toEqual(save.progress.edits);
+    const extracted = await status(reopened, resumed.job.id);
+    if (extracted.state !== "ready")
+      throw Error("Restored PDF fixture did not extract");
+    const restoredReview = (
+      await review(reopened, extracted.preview).expect(200)
+    ).body.data;
+    const restoredRow = restoredReview.rows.find(
+      (item: { rowId: string }) => item.rowId === rowToSave.rowId,
+    );
+    expect(restoredRow.sourceAnchor).toBe(rowToSave.sourceAnchor);
+    await write(
+      reopened,
+      "post",
+      "/imports/confirm",
+      {
+        previewId: restoredReview.context.previewId,
+        savedPdfVersion: 0,
+        acknowledgeIssues: true,
+        rows: [
+          {
+            rowId: rowToSave.rowId,
+            selected: true,
+            type: "expense",
+            categoryId: "category-food-groceries",
+          },
+        ],
+      },
+      1,
+    ).expect(409);
+    expect(
+      await suite.db.prisma.ledgerTransaction.count({
+        where: { workspace_id: owner.user.workspaceId },
+      }),
+    ).toBe(0);
+    await write(reopened, "delete", path, { version: 0 }).expect(409);
+    await write(reopened, "delete", path, { version: 1 }).expect(204);
+    await reopened.agent.get(api + path + "/source").expect(404);
+
+    const expiredId = randomUUID();
+    await reopened.agent
+      .post(jobs)
+      .query({ ...query, draftId: expiredId })
+      .set("Origin", origin)
+      .set("X-CSRF-Token", reopened.csrf)
+      .type("application/octet-stream")
+      .send(file)
+      .expect(202);
+    await suite.db.prisma.savedPdfDraft.update({
+      where: { workspace_id: owner.user.workspaceId, id: expiredId },
+      data: { saved_at: new Date(0), expires_at: new Date(1) },
+    });
+    await reopened.agent.get(api + "/imports/saved-pdf").expect(200, null);
+    await reopened.agent
+      .get(api + "/imports/saved-pdf/" + expiredId + "/source")
+      .expect(404);
+    await purgeExpiredSavedPdfs(suite.db.prisma);
+    expect(
+      await suite.db.prisma.savedPdfDraft.count({
+        where: { workspace_id: owner.user.workspaceId },
+      }),
+    ).toBe(0);
+  },
+);
+
+it(
+  "resolves a mismatched PDF destination on the same cross-month draft and excludes a reimport",
+  { timeout: 60_000 },
+  async () => {
+    const owner = await suite.register();
+    await write(owner, "post", "/accounts", {
+      ...asset("bank", 25_000),
+      institution: "State Bank of India",
+      lastFour: "7890",
+    }).expect(201);
+    await write(
+      owner,
+      "post",
+      "/accounts",
+      {
+        ...asset("icici", 50_000),
+        institution: "ICICI Bank",
+        lastFour: "3456",
+      },
+      1,
+    ).expect(201);
+    const fixture = wrappedHeadingStatement(true);
+    const { id } = (await start(owner, await fixture.file).expect(202))
+      .body as { id: string };
+    const ready = await status(owner, id);
+    if (ready.state !== "ready") throw new Error(JSON.stringify(ready));
+    expect(ready.preview.analysis).toEqual({
+      dateRange: { from: "2026-11-25", through: "2026-12-09" },
+      statementPeriod: { from: "2026-11-25", through: "2026-12-09" },
+      reconciliation: "reconciled",
+    });
+    const endpoint = "/imports/extract/" + ready.preview.uploadId + "/review";
+    const mapping = ready.preview.sheets[0]!.mapping;
+    await write(owner, "post", endpoint, mapping).expect(422);
+    await write(owner, "post", endpoint, {
+      ...mapping,
+      destinationAccountId: "foreign",
+    }).expect(422);
+    const original = (
+      await write(owner, "post", endpoint, {
+        ...mapping,
+        acknowledgeAccountMismatch: true,
+      }).expect(200)
+    ).body;
+    expect(original.data.context.accountId).toBe("bank");
+
+    const correct = () =>
+      write(owner, "post", endpoint, {
+        ...mapping,
+        destinationAccountId: "icici",
+      });
+    const { data: reviewed, revision } = (await correct().expect(200)).body;
+    expect(reviewed.context.accountId).toBe("icici");
+    expect(reviewed.rows).toHaveLength(61);
+    for (const [index, expected] of fixture.expected.entries()) {
+      expect(reviewed.rows[index]).toMatchObject({
+        date: expected.date,
+        direction: expected.signedAmount < 0 ? "debit" : "credit",
+        amount: Math.abs(expected.signedAmount),
+        description: expected.description,
+        accountId: "icici",
+        type: expected.signedAmount < 0 ? "expense" : "income",
+        selected: false,
+        source: { page: Math.floor(index / 13) + 1 },
+      });
+      expect(reviewed.rows[index].reference).toBe(expected.reference);
+      expect(reviewed.rows[index].rowId).toBe(original.data.rows[index].rowId);
+    }
+
+    const row = reviewed.rows[0];
+    const selection = {
+      previewId: reviewed.context.previewId,
+      acknowledgeIssues: false,
+      rows: [
+        {
+          rowId: row.rowId,
+          selected: true,
+          type: row.type,
+          categoryId:
+            row.type === "expense"
+              ? "category-food-groceries"
+              : "income-salary",
+        },
+      ],
+    };
+    const position = async (account: string) =>
+      (await owner.agent.get(api + "/accounts/" + account).expect(200)).body
+        .data.balance.position;
+    expect(await position("icici")).toBe(50_000);
+    await write(
+      owner,
+      "post",
+      "/imports/confirm",
+      {
+        ...selection,
+        previewId: original.data.context.previewId,
+      },
+      revision,
+    ).expect(404);
+    await write(owner, "post", "/imports/confirm", selection, revision).expect(
+      201,
+    );
+    expect(await position("bank")).toBe(25_000);
+    expect(await position("icici")).toBe(
+      50_000 + fixture.expected[0]!.signedAmount,
+    );
+    const { data: again } = (await correct().expect(200)).body;
+    expect(again.rows[0]).toMatchObject({
+      duplicate: { status: "Confirmed" },
+      selected: false,
+    });
+  },
+);
+
+it(
+  "revalidates a corrected candidate in a 61-row draft and posts only the explicitly selected rows",
+  { timeout: 60_000 },
+  async () => {
+    const owner = await createOwner();
+    const balance = async () =>
+      (await owner.agent.get(api + "/accounts/bank").expect(200)).body.data
+        .balance.position;
+    const file = await changingLayoutStatement(false, 0).file;
+    const { id } = (await start(owner, file).expect(202)).body as {
+      id: string;
+    };
+    const ready = await status(owner, id);
+    if (ready.state !== "ready") throw new Error(JSON.stringify(ready));
+    const { data: initial } = (await review(owner, ready.preview).expect(200))
+      .body;
+    expect(initial.rows).toHaveLength(60);
+    expect(initial.summary).toMatchObject({
+      extracted: 61,
+      rejected: [{ correctable: true, raw: { date: "??", credit: "25.00" } }],
+    });
+    const candidate = initial.summary.rejected[0];
+    const mapping = {
+      ...ready.preview.sheets[0]!.mapping,
+      corrections: [
+        {
+          row: candidate.row,
+          date: "2026-11-01",
+          direction: "credit",
+          amount: "25.00",
+          description: "Fictional movement 1 continuation",
+        },
+      ],
+    };
+    const endpoint = "/imports/extract/" + ready.preview.uploadId + "/review";
+    await write(owner, "post", endpoint, {
+      ...mapping,
+      corrections: [{ ...mapping.corrections[0], amount: "25.001" }],
+    }).expect(422);
+    const { data: checked } = (
+      await write(owner, "post", endpoint, mapping).expect(200)
+    ).body;
+    expect(checked.rows).toHaveLength(61);
+    expect(checked.rows[0]).toMatchObject({
+      rowId: candidate.rowId,
+      amount: 2500,
+      direction: "credit",
+      corrected: true,
+      selected: false,
+    });
+    expect(
+      (await owner.agent.get(api + "/transactions").expect(200)).body.data
+        .items,
+    ).toEqual([]);
+    expect(await balance()).toBe(25000);
+    const selection = {
+      previewId: checked.context.previewId,
+      acknowledgeIssues: true,
+      rows: [
+        {
+          rowId: candidate.rowId,
+          selected: true,
+          type: "income",
+          categoryId: "income-salary",
+        },
+        {
+          rowId: checked.rows[1].rowId,
+          selected: true,
+          type: "expense",
+          categoryId: "category-food-groceries",
+        },
+      ],
+    };
+    await write(
+      owner,
+      "post",
+      "/imports/confirm",
+      { ...selection, acknowledgeIssues: false },
+      1,
+    ).expect(422);
+    const receipt = (
+      await write(owner, "post", "/imports/confirm", selection, 1).expect(201)
+    ).body;
+    expect(receipt).toMatchObject({ posted: 2, excluded: 59, duplicates: 0 });
+    const ledger = (await owner.agent.get(api + "/transactions").expect(200))
+      .body.data.items;
+    expect(
+      ledger.map(
+        ({ amountInPaise, type }: { amountInPaise: number; type: string }) => [
+          type,
+          amountInPaise,
+        ],
+      ),
+    ).toEqual(
+      expect.arrayContaining([
+        ["income", 2500],
+        ["expense", 851],
+      ]),
+    );
+    expect(ledger).toHaveLength(2);
+    expect(await balance()).toBe(26649);
+    await write(
+      owner,
+      "post",
+      "/imports/" + receipt.id + "/undo",
+      {},
+      2,
+    ).expect(200);
+    expect(
+      (await owner.agent.get(api + "/transactions").expect(200)).body.data
+        .items,
+    ).toEqual([]);
+    expect(await balance()).toBe(25000);
+  },
+);
 
 it(
   "protects encrypted jobs against cross-workspace and same-workspace session access and retries deliberately",

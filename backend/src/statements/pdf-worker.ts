@@ -33,6 +33,10 @@ process.once(
             ? { kind: "password", incorrect: error.incorrect }
             : {
                 kind: "failed",
+                code:
+                  error instanceof StatementError
+                    ? "UNREADABLE_DOCUMENT"
+                    : "EXTRACTION_FAILED",
                 issue:
                   error instanceof StatementError
                     ? error.message

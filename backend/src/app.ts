@@ -23,7 +23,7 @@ export function createApp({
   logger: Logger;
   development?: boolean;
   trustLoopbackProxy?: boolean;
-  auth?: AuthConfig & { db: PrismaClient };
+  auth?: AuthConfig & { db: PrismaClient; draftSecret?: string };
 }) {
   const app = express();
   const docs = apiDocs();
@@ -95,12 +95,28 @@ export function createApp({
       middleware.csrfWrite,
       express.json({ limit: "1mb", inflate: false }),
     );
+    app.patch(
+      "/api/v1/imports/saved-pdf/:id",
+      middleware.requireAuth,
+      middleware.csrfWrite,
+      express.json({ limit: "1mb", inflate: false }),
+    );
     app.use(
       "/api/v1",
       express.json({ limit: "128kb" }),
       coreApi(auth.db, middleware, docs),
     );
-    app.use("/api/v1", advancedApi(auth.db, middleware, docs));
+    app.use(
+      "/api/v1",
+      advancedApi(
+        auth.db,
+        middleware,
+        docs,
+        logger,
+        development,
+        auth.draftSecret ?? auth.secret,
+      ),
+    );
   }
   if (development) {
     app.get("/api/v1/openapi.json", (_req, res) => res.json(docs.doc));

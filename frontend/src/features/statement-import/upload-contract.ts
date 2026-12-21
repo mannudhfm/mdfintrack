@@ -3,14 +3,44 @@ export type StatementFormat = SpreadsheetFormat | "pdf";
 export const STATEMENT_MAX_BYTES = 4 * 1024 * 1024;
 export const STATEMENT_MAX_ROWS = 2000;
 export const PDF_MAX_PAGES = 20;
-export type PdfSource = { page: number; line: number; method: "text" | "ocr" };
+export type PdfSource = {
+  page: number;
+  line: number;
+  method: "text" | "ocr";
+  bounds?: [left: number, top: number, right: number, bottom: number];
+  end?: { page: number; line: number };
+};
+export type PdfRegion = {
+  page: number;
+  firstLine: number;
+  lastLine: number;
+  reason: "unmapped-layout" | "unassigned-text" | "no-text";
+};
 export type PdfProgressStage = "opening" | "text" | "ocr" | "layout";
 export type PdfLayout = {
   parser: string;
   institutionHint?: string;
+  accountLastFour?: string;
+  printedPeriod?: { from: string; through: string };
   pages: number;
   ocrPages: number[];
   omittedPages: number[];
+  declaredCount?: number;
+  conflictingCounts?: boolean;
+  declaredTotals?: Partial<Record<"debit" | "credit", string>>;
+  conflictingTotals?: boolean;
+  diagnostics?: {
+    pages: {
+      page: number;
+      textItems: number;
+      ocrAttempted: boolean;
+      method: PdfSource["method"];
+      tableRegions: number;
+      candidates: number;
+    }[];
+    unparsed: PdfRegion[];
+    elapsedMs?: number;
+  };
 };
 export const mappingFields = [
   "date",
@@ -32,6 +62,14 @@ export type StatementMapping = {
   lastRow?: number;
   dateOrder: "unambiguous" | "day-first" | "month-first";
   columns: Partial<Record<MappingField, number>>;
+  corrections?: StatementCorrection[];
+};
+export type StatementCorrection = {
+  row: number;
+  date: string;
+  description: string;
+  amount: string;
+  direction: "debit" | "credit";
 };
 
 export type SheetPreview = {
@@ -45,6 +83,11 @@ export type UploadPreview = {
   uploadId: string;
   sheets: SheetPreview[];
   pdf?: PdfLayout;
+  analysis?: {
+    dateRange?: ExtractionSummary["dateRange"];
+    statementPeriod?: ExtractionSummary["dateRange"];
+    reconciliation?: NonNullable<ExtractionSummary["completeness"]>["status"];
+  };
 };
 export type PdfJobStatus =
   | {
@@ -59,6 +102,26 @@ export type PdfJobStatus =
   | { id: string; state: "failed"; issue: string };
 export type ExtractionSummary = {
   extracted: number;
-  rejected: { row: number; message: string; source?: PdfSource }[];
+  dateRange?: { from: string; through: string };
+  statementPeriod?: { from: string; through: string };
+  rejected: {
+    row: number;
+    rowId?: string;
+    message: string;
+    source?: PdfSource;
+    raw?: Partial<Record<MappingField, string>>;
+    correctable?: boolean;
+  }[];
   warnings: string[];
+  completeness?: {
+    status: "reconciled" | "mismatch" | "unverified";
+    normalized: number;
+    excludedByMapping: number;
+    balanceDiscrepancies: number;
+    declaredCount?: number;
+    declaredDebit?: number;
+    declaredCredit?: number;
+    debit: number;
+    credit: number;
+  };
 };

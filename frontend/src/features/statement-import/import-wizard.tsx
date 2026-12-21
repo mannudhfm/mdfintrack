@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { nanoid } from "@reduxjs/toolkit";
 import { FileUp, ShieldCheck } from "lucide-react";
 import { Link, useBlocker, useBeforeUnload } from "react-router-dom";
 import { useAppSelector, useAppStore } from "@/app/store";
 import { financeApi, type ReviewResponse } from "@/app/finance-api";
-import { apiError } from "@/app/api";
+import { apiError, type Receipt } from "@/app/api";
 import { useWorkspaceData } from "@/app/workspace-context";
 import type { SaveResult } from "@/app/financial-actions";
 import {
@@ -17,9 +17,10 @@ import {
   expenseAmount,
   indexById,
   originalExpense,
+  summarizeAccount,
   summarizeLedger,
 } from "@/features/financial/calculations";
-import { inr } from "@/utils/format";
+import { dayLabel, inr } from "@/utils/format";
 import {
   accountCompatible,
   duplicateChecker,
@@ -31,9 +32,18 @@ import {
   type ReviewRow,
   type StatementContext,
 } from "./import-review";
+import {
+  destinationMismatch,
+  statementAccountLabel,
+} from "./destination-account";
 import { MerchantRules } from "./merchant-rules";
 import { ReviewTable } from "./review-table";
+import type { SavedPdfReview, SavedPdfSummary } from "./saved-pdf-contract";
+import { savedEdits, restoreSavedEdits } from "./saved-pdf-progress";
+import { useSavedPdf } from "./use-saved-pdf";
+import { StatementSessionWarning } from "./statement-session-warning";
 import { ExtractionIssues, MappingForm } from "./file-mapping";
+import { ExtractionCorrection } from "./extraction-correction";
 import {
   STATEMENT_MAX_BYTES,
   type ExtractionSummary,
@@ -54,6 +64,9 @@ import {
   type StatementSpec,
 } from "./statement-fixtures";
 
+const draftMissing = (code?: string) =>
+  code === "STATEMENT_DRAFT_UNAVAILABLE" || code === "STATEMENT_EXPIRED";
+
 const steps = [
   "Statement",
   "Extraction",
@@ -68,7 +81,11 @@ export function ImportWizard({
   history,
   extractor = demoExtractor,
 }: {
-  commit: (request: ImportRequest, saved?: (id: string) => void) => SaveResult;
+  commit: (
+    request: ImportRequest,
+    saved?: (id: string, receipt?: Receipt) => void,
+    failed?: (code: string | undefined) => void,
+  ) => SaveResult;
   history?: ReactNode;
   extractor?: StatementExtractor;
 }) {
@@ -81,6 +98,8 @@ export function ImportWizard({
   const [upload] = financeApi.useUploadStatementMutation();
   const [reviewFile] = financeApi.useReviewStatementMutation();
   const [discardFile] = financeApi.useDiscardStatementMutation();
+  const [resumeDraft] = financeApi.useResumePdfMutation();
+  const [deleteDraft] = financeApi.useDeleteSavedPdfMutation();
   const [spec, setSpec] = useState<StatementSpec>(() => {
     const base = {
       institution: "SBI",
@@ -98,7 +117,17 @@ export function ImportWizard({
     };
   });
   const [step, setStep] = useState(0);
-  const [real, setReal] = useState(false);
+  const savedIndex = financeApi.useSavedPdfQuery(undefined, {
+    skip: !authenticated || step !== 0,
+    refetchOnMountOrArgChange: true,
+  });
+  const [savedPdf, setSavedPdf] = useState<SavedPdfSummary>();
+  const [resumeProgress, setResumeProgress] = useState<SavedPdfReview>();
+  const [reviewedMapping, setReviewedMapping] = useState<StatementMapping>();
+  const [discardSaved, setDiscardSaved] = useState<SavedPdfSummary>();
+  const draftId = useRef<string | undefined>(undefined);
+  const [sample, setSample] = useState(false);
+  const real = authenticated && !sample;
   const [file, setSelectedFile] = useState<{
     body: File;
     format: StatementFormat;
@@ -106,17 +135,44 @@ export function ImportWizard({
   const [uploaded, setUploaded] = useState<UploadPreview>();
   const [mapping, setMapping] = useState<StatementMapping>();
   const [fileSummary, setFileSummary] = useState<ExtractionSummary>();
+  const [correction, setCorrection] =
+    useState<ExtractionSummary["rejected"][number]>();
   const [acknowledgeIssues, setAcknowledgeIssues] = useState(false);
+  const [acceptedDestination, setAcceptedDestination] = useState("");
+  const destination = data.accounts.find(({ id }) => id === spec.accountId);
+  const mismatch =
+    uploaded?.pdf && destination
+      ? destinationMismatch(uploaded.pdf, destination)
+      : "";
+  const destinationResolved = !mismatch || acceptedDestination === mismatch;
   const [metadata, setMetadata] = useState("");
   const [dragged, setDragged] = useState(false);
   const [fileIssue, setFileIssue] = useState("");
   const [issue, setIssue] = useState("");
+  const [draftUnavailable, setDraftUnavailable] = useState(false);
+  const [restoringReview, setRestoringReview] = useState(false);
+  const [restoreNotice, setRestoreNotice] = useState("");
   const [context, setContext] = useState<StatementContext>();
   const [result, setResult] = useState<Extraction>();
   const [rows, setRows] = useState<ReviewRow[]>([]);
+  const [reviewBaseline, setReviewBaseline] = useState<ReviewRow[]>([]);
+  const progress = useMemo(
+    () =>
+      savedPdf && reviewedMapping && context?.previewId && step < 5
+        ? {
+            accountId: context.accountId,
+            mapping: reviewedMapping,
+            reviewRevision: context.previewRevision,
+            edits: savedEdits(rows, reviewBaseline),
+          }
+        : undefined,
+    [savedPdf, reviewedMapping, context, reviewBaseline, rows, step],
+  );
+  const checkpoint = useSavedPdf(savedPdf, progress);
   const [rules, setRules] = useState(false);
   const [discard, setDiscard] = useState(false);
   const [commitId, setCommitId] = useState<string>();
+  const [receipt, setReceipt] = useState<Receipt>();
   const [processing, setProcessing] = useState(false);
   const [pdf, setPdf] = useState<PdfJobStatus>();
   const [passwordIssue, setPasswordIssue] = useState("");
@@ -137,7 +193,7 @@ export function ImportWizard({
       draftActive && currentLocation.pathname !== nextLocation.pathname,
   );
   useBeforeUnload((e) => {
-    if (draftActive) {
+    if (draftActive && (!savedPdf || checkpoint.pending || checkpoint.saving)) {
       e.preventDefault();
       e.returnValue = "";
     }
@@ -159,6 +215,8 @@ export function ImportWizard({
   function setFile(file?: File) {
     if (!file) return;
     const format = file.name.split(".").at(-1)?.toLowerCase();
+    draftId.current =
+      real && format === "pdf" ? crypto.randomUUID() : undefined;
     const error = real
       ? format !== "csv" && format !== "xlsx" && format !== "pdf"
         ? "Choose a PDF, CSV, or XLSX statement."
@@ -179,7 +237,7 @@ export function ImportWizard({
     setMetadata(
       error
         ? ""
-        : file.name.split(".").at(-1)?.toUpperCase() +
+        : (real ? file.name : format?.toUpperCase()) +
             " · " +
             Math.ceil(file.size / 1024) +
             " KB",
@@ -190,6 +248,19 @@ export function ImportWizard({
     setIssue("");
   }
   function reset() {
+    checkpoint.clear();
+    draftId.current = undefined;
+    setSavedPdf(undefined);
+    setResumeProgress(undefined);
+    setReviewedMapping(undefined);
+    setReviewBaseline([]);
+    setDiscardSaved(undefined);
+    setDraftUnavailable(false);
+    setRestoringReview(false);
+    setRestoreNotice("");
+    setAcceptedDestination("");
+    setReceipt(undefined);
+    setCorrection(undefined);
     extraction.current?.abort();
     if (pdfId.current) void cancelPdf(store, pdfId.current);
     else if (uploaded && authenticated) void discardFile(uploaded.uploadId);
@@ -213,18 +284,58 @@ export function ImportWizard({
     setProcessing(false);
     busy.current = false;
   }
-  async function trackPdf(initial: PdfJobStatus, signal: AbortSignal) {
+  async function trackPdf(
+    initial: PdfJobStatus,
+    signal: AbortSignal,
+    restoreMapping?: StatementMapping,
+    reopened?: SavedPdfReview,
+  ) {
     let status = initial;
     pdfId.current = initial.id;
     while (!signal.aborted) {
       setPdf(status);
       if (status.state === "ready") {
-        setUploaded(status.preview);
-        setMapping(status.preview.sheets[0]?.mapping);
-        setSelectedFile(undefined);
+        if (restoreMapping) {
+          await reviewUpload(
+            status.preview,
+            restoreMapping,
+            signal,
+            true,
+            true,
+          );
+          if (!signal.aborted) setRestoringReview(false);
+        } else {
+          const savedMapping = reopened?.progress.mapping;
+          setUploaded(status.preview);
+          setMapping(savedMapping ?? status.preview.sheets[0]?.mapping);
+          if (reopened && savedMapping && status.preview.pdf) {
+            const destination = data.accounts.find(
+              ({ id }) => id === reopened.progress.accountId,
+            );
+            const requested = {
+              ...reopened.spec,
+              accountId: reopened.progress.accountId,
+            };
+            if (
+              destination &&
+              accountCompatible(requested, data) &&
+              !destinationMismatch(status.preview.pdf, destination)
+            ) {
+              await reviewUpload(
+                status.preview,
+                savedMapping,
+                signal,
+                true,
+                false,
+                reopened,
+              );
+            }
+          }
+        }
         return;
       }
       if (status.state === "failed") {
+        if (restoreMapping) throw new Error(status.issue);
         setResult({ state: "failed", message: status.issue });
         return;
       }
@@ -245,14 +356,22 @@ export function ImportWizard({
     try {
       const status = await unlockPdf(store, id, password, signal);
       unlocked = true;
-      await trackPdf(status, signal);
+      await trackPdf(
+        status,
+        signal,
+        restoringReview ? mapping : undefined,
+        resumeProgress,
+      );
     } catch (error) {
       if (!signal.aborted) {
         const message =
           error instanceof Error ? error.message : "Could not unlock this PDF.";
         if (unlocked) {
           setPdf(undefined);
-          setResult({ state: "failed", message });
+          if (restoringReview) {
+            setRestoringReview(false);
+            reviewFailure(error);
+          } else setResult({ state: "failed", message });
         } else setPasswordIssue(message);
       }
     } finally {
@@ -265,7 +384,7 @@ export function ImportWizard({
       setIssue(error);
       return;
     }
-    if (real && authenticated && !file) {
+    if (real && !file) {
       setFileIssue("Choose a PDF, CSV, or XLSX statement first.");
       return;
     }
@@ -276,14 +395,20 @@ export function ImportWizard({
     setResult(undefined);
     setProcessing(true);
     setStep(1);
-    if (real && authenticated && file) {
+    if (real && file) {
       if (file.format === "pdf") {
         setPdf(undefined);
         try {
-          await trackPdf(
-            await uploadPdf(store, file.body, spec, controller.signal),
+          const initial = await uploadPdf(
+            store,
+            file.body,
+            spec,
             controller.signal,
+            draftId.current,
           );
+          if (controller.signal.aborted) return;
+          setSavedPdf(initial.savedDraft);
+          await trackPdf(initial, controller.signal);
         } catch (error) {
           if (!controller.signal.aborted)
             setResult({
@@ -306,7 +431,6 @@ export function ImportWizard({
         if (controller.signal.aborted) return;
         setUploaded(response);
         setMapping(response.sheets[0]?.mapping);
-        setSelectedFile(undefined);
       } catch (error) {
         if (!controller.signal.aborted)
           setResult({ state: "failed", message: apiError(error).message });
@@ -363,26 +487,49 @@ export function ImportWizard({
       setCommitId(undefined);
     }
   }
-  async function validateMapping() {
-    if (!uploaded || !mapping || processing) return;
-    const edits = new Map(
-      context?.previewId ? rows.map((row) => [row.rowId, row]) : [],
-    );
-    setIssue("");
-    setProcessing(true);
-    setResult(undefined);
-    setContext(undefined);
-    setRows([]);
-    setFileSummary(undefined);
-    setAcknowledgeIssues(false);
-    const controller = new AbortController();
-    extraction.current = controller;
-    const reviewing = reviewFile({ id: uploaded.uploadId, mapping });
+  async function reviewUpload(
+    source: UploadPreview,
+    nextMapping: StatementMapping,
+    signal: AbortSignal,
+    openReview: boolean,
+    restore = false,
+    reopened = resumeProgress,
+  ): Promise<boolean> {
+    const reviewing = reviewFile({
+      id: source.uploadId,
+      mapping: nextMapping,
+      ...(source.pdf
+        ? {
+            destinationAccountId:
+              reopened?.progress.accountId ?? spec.accountId,
+            acknowledgeAccountMismatch: Boolean(
+              mismatch && destinationResolved,
+            ),
+          }
+        : {}),
+    });
     const abort = () => reviewing.abort();
-    controller.signal.addEventListener("abort", abort, { once: true });
+    signal.addEventListener("abort", abort, { once: true });
     try {
-      const { data, revision } = await reviewing.unwrap();
-      if (controller.signal.aborted) return;
+      const { data: reviewed, revision } = await reviewing.unwrap();
+      if (signal.aborted) return false;
+      if (reviewed.state !== "completed") {
+        if (restore) throw new Error(reviewed.message);
+        setMapping(nextMapping);
+        setFileSummary(reviewed.summary);
+        setResult(reviewed);
+        setContext(undefined);
+        setRows([]);
+        return true;
+      }
+      const sameSource =
+        context?.previewId &&
+        context.key === reviewed.context.key &&
+        context.accountId === reviewed.context.accountId;
+      if (restore && context?.previewId && !sameSource)
+        throw new Error(
+          "The statement source or destination changed. Your previous review is still in this tab.",
+        );
       const latest =
         workspace && revision !== workspace.revision
           ? (
@@ -396,41 +543,308 @@ export function ImportWizard({
                 .unwrap()
             ).data.dataset
           : workspace?.dataset;
-      if (controller.signal.aborted) return;
-      setFileSummary(data.summary);
-      if (data.state === "completed") {
-        setResult({
-          state: "completed",
-          key: data.context.key,
-          name: data.context.name,
-          rows: data.rows,
-        });
-        setContext({ ...data.context, previewRevision: revision });
-        setRows(
-          data.rows.map((row) => {
-            const previous = edits.get(row.rowId);
-            if (!previous || previous.classStatus !== "Reviewed") return row;
-            const candidate = { ...row, ...previous, duplicate: row.duplicate };
-            return {
-              ...candidate,
-              selected:
-                previous.selected &&
-                row.duplicate.status !== "Confirmed" &&
-                (row.duplicate.status !== "Possible" ||
-                  candidate.keepSeparate) &&
-                Boolean(latest && !rowIssue(candidate, latest)),
-            };
-          }),
+      if (signal.aborted) return false;
+
+      const edits = new Map(
+        sameSource ? rows.map((row) => [row.rowId, row]) : [],
+      );
+      const savedProgress = reopened?.progress;
+      const useSaved = Boolean(
+        savedProgress?.mapping &&
+        savedProgress.accountId === reviewed.context.accountId,
+      );
+      const merged =
+        useSaved && savedProgress
+          ? restoreSavedEdits(reviewed.rows, savedProgress, revision)
+          : reviewed.rows.map((row): ReviewRow => {
+              const previous = edits.get(row.rowId);
+              if (
+                !previous ||
+                previous.date !== row.date ||
+                previous.amount !== row.amount ||
+                previous.direction !== row.direction ||
+                previous.reference !== row.reference ||
+                previous.description !== row.description
+              )
+                return restore && sameSource
+                  ? { ...row, selected: false }
+                  : row;
+              const keepSeparate =
+                previous.keepSeparate && context?.previewRevision === revision;
+              return previous.classStatus === "Reviewed"
+                ? {
+                    ...row,
+                    excluded: previous.excluded,
+                    type: previous.type,
+                    classStatus: previous.classStatus,
+                    merchant: previous.merchant,
+                    categoryId: previous.categoryId,
+                    subcategoryId: previous.subcategoryId,
+                    eventId: previous.eventId,
+                    counterpartId: previous.counterpartId,
+                    originalId: previous.originalId,
+                    rememberMerchant: previous.rememberMerchant,
+                    suggestion: previous.suggestion,
+                    keepSeparate,
+                    selected: previous.selected,
+                  }
+                : {
+                    ...row,
+                    excluded: previous.excluded,
+                    eventId: previous.eventId,
+                    keepSeparate,
+                    selected: previous.selected,
+                  };
+            });
+      const dataset = latest ?? data;
+      const { check } = duplicateChecker(reviewed.context, dataset, merged);
+      const safeRows = merged.map((row) => {
+        if (!row.selected) return row;
+        const status = check(row).status;
+        return {
+          ...row,
+          selected:
+            !row.excluded &&
+            (status === "Unique" ||
+              (status === "Possible" && row.keepSeparate)) &&
+            !rowIssue(row, dataset),
+        };
+      });
+      setUploaded(source);
+      setMapping(nextMapping);
+      setReviewedMapping(nextMapping);
+      setReviewBaseline(reviewed.rows);
+      setResumeProgress(undefined);
+      setFileSummary(reviewed.summary);
+      setResult({
+        state: "completed",
+        key: reviewed.context.key,
+        name: reviewed.context.name,
+        rows: reviewed.rows,
+      });
+      setContext({ ...reviewed.context, previewRevision: revision });
+      setRows(safeRows);
+      setCommitId(nanoid());
+      setDraftUnavailable(false);
+      if (restore || useSaved) {
+        const selected = safeRows.filter((row) => row.selected).length;
+        const previouslySelected = (
+          useSaved && savedProgress ? savedProgress.edits : rows
+        ).filter((row) => row.selected).length;
+        const deselected = Math.max(0, previouslySelected - selected);
+        setRestoreNotice(
+          "Statement review restored. " +
+            (sameSource || useSaved
+              ? selected + " previously selected rows are still selected. "
+              : "") +
+            (deselected
+              ? deselected + " previously selected rows need another look. "
+              : "") +
+            "Check the review before you confirm the import.",
         );
-        setCommitId(nanoid());
-      } else setResult(data);
-    } catch (error) {
-      if (!controller.signal.aborted) setIssue(apiError(error).message);
+      }
+      if (openReview) setStep(3);
+      return true;
     } finally {
-      controller.signal.removeEventListener("abort", abort);
+      signal.removeEventListener("abort", abort);
+    }
+  }
+
+  function reviewFailure(error: unknown) {
+    const failure = apiError(error);
+    if (draftMissing(failure.code)) setDraftUnavailable(true);
+    else setIssue(error instanceof Error ? error.message : failure.message);
+  }
+
+  async function validateMapping(nextMapping = mapping, openReview = false) {
+    if (
+      !uploaded ||
+      !nextMapping ||
+      processing ||
+      draftUnavailable ||
+      !destinationResolved
+    )
+      return false;
+    setIssue("");
+    setProcessing(true);
+    setAcknowledgeIssues(false);
+    const controller = new AbortController();
+    extraction.current = controller;
+    try {
+      return await reviewUpload(
+        uploaded,
+        nextMapping,
+        controller.signal,
+        openReview,
+      );
+    } catch (error) {
+      if (!controller.signal.aborted) reviewFailure(error);
+      return false;
+    } finally {
       if (!controller.signal.aborted) setProcessing(false);
     }
   }
+
+  async function restoreReview() {
+    if (
+      (!file && !savedPdf) ||
+      !mapping ||
+      !draftUnavailable ||
+      busy.current ||
+      processing ||
+      restoringReview
+    )
+      return;
+    extraction.current?.abort();
+    const controller = new AbortController();
+    const { signal } = controller;
+    extraction.current = controller;
+    setStep(1);
+    setIssue("");
+    setAcknowledgeIssues(false);
+    setProcessing(true);
+    setRestoringReview(true);
+    setPdf(undefined);
+    setPasswordIssue("");
+    try {
+      if (uploaded) {
+        try {
+          await reviewUpload(uploaded, mapping, signal, true, true);
+          if (!signal.aborted) setRestoringReview(false);
+          return;
+        } catch (error) {
+          if (signal.aborted) return;
+          if (!draftMissing(apiError(error).code)) throw error;
+        }
+      }
+      if (savedPdf) {
+        const pending = resumeDraft(savedPdf.id);
+        const abort = () => pending.abort();
+        signal.addEventListener("abort", abort, { once: true });
+        try {
+          const { job } = await pending.unwrap();
+          if (!signal.aborted) await trackPdf(job, signal, mapping);
+        } finally {
+          signal.removeEventListener("abort", abort);
+        }
+      } else if (file?.format === "pdf") {
+        const next = await uploadPdf(store, file.body, spec, signal);
+        if (!signal.aborted) await trackPdf(next, signal, mapping);
+      } else if (file) {
+        const pending = upload({ format: file.format, file: file.body, spec });
+        const abort = () => pending.abort();
+        signal.addEventListener("abort", abort, { once: true });
+        try {
+          const preview = await pending.unwrap();
+          if (!signal.aborted)
+            await reviewUpload(preview, mapping, signal, true, true);
+          if (!signal.aborted) setRestoringReview(false);
+        } finally {
+          signal.removeEventListener("abort", abort);
+        }
+      }
+    } catch (error) {
+      if (!signal.aborted) {
+        setRestoringReview(false);
+        reviewFailure(error);
+      }
+    } finally {
+      if (!signal.aborted) setProcessing(false);
+    }
+  }
+  async function openSavedReview(index: SavedPdfSummary) {
+    if (processing || busy.current) return;
+    const controller = new AbortController();
+    extraction.current?.abort();
+    extraction.current = controller;
+    const { signal } = controller;
+    setIssue("");
+    setPasswordIssue("");
+    setProcessing(true);
+    const pending = resumeDraft(index.id);
+    const abort = () => pending.abort();
+    signal.addEventListener("abort", abort, { once: true });
+    try {
+      const { review, job } = await pending.unwrap();
+      if (signal.aborted) return;
+      setSavedPdf(review.summary);
+      setResumeProgress(review);
+      setSpec({ ...review.spec, accountId: review.progress.accountId });
+      setAcceptedDestination("");
+      setStep(1);
+      await trackPdf(job, signal, undefined, review);
+    } catch (error) {
+      if (!signal.aborted) reviewFailure(error);
+    } finally {
+      signal.removeEventListener("abort", abort);
+      if (!signal.aborted) setProcessing(false);
+    }
+  }
+
+  async function saveAndExit() {
+    if (busy.current || processing) return;
+    busy.current = true;
+    setProcessing(true);
+    try {
+      if (await checkpoint.flush()) reset();
+    } finally {
+      setProcessing(false);
+      busy.current = false;
+    }
+  }
+
+  async function removeSavedReview(target: SavedPdfSummary) {
+    try {
+      await deleteDraft({ id: target.id, version: target.version }).unwrap();
+      reset();
+      if (step === 0) void savedIndex.refetch();
+    } catch (error) {
+      setDiscardSaved(undefined);
+      setDiscard(false);
+      setIssue(apiError(error).message);
+      if (step === 0) void savedIndex.refetch();
+    }
+  }
+
+  function cancelRestoration() {
+    extraction.current?.abort();
+    if (pdfId.current) void cancelPdf(store, pdfId.current);
+    pdfId.current = undefined;
+    setPdf(undefined);
+    setIssue("");
+    setRestoringReview(false);
+    setProcessing(false);
+  }
+
+  const pdfFile =
+    file?.format === "pdf"
+      ? file.body
+      : savedPdf
+        ? "/api/v1/imports/saved-pdf/" +
+          encodeURIComponent(savedPdf.id) +
+          "/source"
+        : undefined;
+  const pdfFlow = Boolean(
+    pdfFile || uploaded?.pdf || context?.key.startsWith("pdf:"),
+  );
+  const visibleSteps = steps
+    .map((label, index) => ({ label, index }))
+    .filter(({ index }) => !pdfFlow || index !== 2);
+  const extractionIssues = fileSummary && (
+    <ExtractionIssues
+      summary={fileSummary}
+      pdf={uploaded?.pdf}
+      file={pdfFile}
+      correct={
+        step < 4
+          ? (candidate) => {
+              setIssue("");
+              setCorrection(candidate);
+            }
+          : undefined
+      }
+    />
+  );
   const availableAccounts = data.accounts.filter((account) =>
     accountCompatible({ ...spec, accountId: account.id }, data),
   );
@@ -449,29 +863,73 @@ export function ImportWizard({
     : [];
   const index = indexById([...data.transactions, ...selectedTransactions]);
   const summary = summarizeLedger(selectedTransactions, index);
+  const account =
+    context && data.accounts.find(({ id }) => id === context.accountId);
+  const impact = account && summarizeAccount(account, selectedTransactions);
   const duplicates = context && duplicateChecker(context, data, rows);
+  const unreviewed = rows.filter(
+    (row) =>
+      !row.excluded &&
+      !row.selected &&
+      duplicates?.check(row).status !== "Confirmed" &&
+      (Boolean(rowIssue(row, data)) ||
+        duplicates?.check(row).status === "Possible"),
+  ).length;
+  const needsPostingAcknowledgement = Boolean(
+    fileSummary &&
+    (fileSummary.rejected.length || fileSummary.warnings.length || unreviewed),
+  );
   const skipped = duplicates
     ? rows.filter(
         (row) => !row.selected && duplicates.check(row).status !== "Unique",
       ).length
     : 0;
   async function confirm() {
-    if (busy.current || !context || !commitId || previewStale) return;
+    if (
+      busy.current ||
+      !context ||
+      !commitId ||
+      previewStale ||
+      draftUnavailable ||
+      (needsPostingAcknowledgement && !acknowledgeIssues)
+    )
+      return;
     busy.current = true;
+    let savedPdfVersion: number | undefined;
+    if (savedPdf) {
+      setProcessing(true);
+      const latest = await checkpoint.flush();
+      if (!latest) {
+        setProcessing(false);
+        busy.current = false;
+        return;
+      }
+      savedPdfVersion = latest.version;
+    }
+    let missing = false;
     const saving = commit(
       {
-        context: { ...context, acknowledgeIssues },
+        context: { ...context, acknowledgeIssues, savedPdfVersion },
         rows,
         batchId: commitId,
         importedAt: new Date().toISOString(),
       },
-      setCommitId,
+      (id, saved) => {
+        setCommitId(id);
+        setReceipt(saved);
+      },
+      (code) => {
+        missing = draftMissing(code);
+      },
     );
     if (saving instanceof Promise) setProcessing(true);
     const error = saving instanceof Promise ? await saving : saving;
     setProcessing(false);
     if (error) {
-      setIssue(error);
+      if (missing) {
+        setDraftUnavailable(true);
+        setIssue("");
+      } else setIssue(error);
       busy.current = false;
       return;
     }
@@ -482,7 +940,12 @@ export function ImportWizard({
       pdfId.current = undefined;
       setPdf(undefined);
       setUploaded(undefined);
+      setSelectedFile(undefined);
+      setMetadata("");
     }
+    checkpoint.clear();
+    setSavedPdf(undefined);
+    setResumeProgress(undefined);
     setStep(5);
   }
   function move(next: number) {
@@ -496,22 +959,25 @@ export function ImportWizard({
         title="Statement Import"
         description={
           authenticated
-            ? "Map and review statement movements before posting to your ledger."
+            ? real
+              ? "Map and review statement movements before posting to your ledger."
+              : "This workflow uses built-in sample transactions."
             : "Review fictional statement movements before adding them to your ledger."
         }
       >
         <span className="finance-tag demo-mode">
           <ShieldCheck size={15} />{" "}
-          {authenticated
-            ? real
-              ? "PDF / CSV / XLSX"
-              : "Synthetic fixtures"
-            : "Demo Mode"}
+          {authenticated ? (real ? "File upload" : "Sample data") : "Demo Mode"}
         </span>
         <Button onClick={() => setRules(true)}>Manage rules</Button>
       </PageHeader>
+      {real && (file || savedPdf) && step > 0 && (
+        <p className="empty-text phase3-break">
+          Source file {file?.body.name ?? savedPdf?.fileName}
+        </p>
+      )}
       <ol className="import-steps" aria-label="Import progress">
-        {steps.map((label, i) => (
+        {visibleSteps.map(({ label, index: i }, position) => (
           <li
             key={label}
             ref={step === i ? currentStep : undefined}
@@ -519,13 +985,110 @@ export function ImportWizard({
             aria-current={step === i ? "step" : undefined}
             data-complete={i < step}
           >
-            <span>{i + 1}</span>
-            {label}
+            <span>{position + 1}</span>
+            {pdfFlow && i === 1 ? "Check PDF" : label}
           </li>
         ))}
       </ol>
-      {step === 0 && (
+      {real && context?.previewId && draftActive && <StatementSessionWarning />}
+      {savedPdf && draftActive && (
+        <section
+          className="panel event-section"
+          aria-label="Saved PDF progress"
+        >
+          <div className="finance-actions">
+            <p role="status">
+              {checkpoint.issue
+                ? "Review changes are waiting to be saved."
+                : checkpoint.saving
+                  ? "Saving review changes\u2026"
+                  : checkpoint.pending
+                    ? "Unsaved review changes"
+                    : "Draft saved at " +
+                      new Date(
+                        (checkpoint.summary ?? savedPdf).savedAt,
+                      ).toLocaleTimeString([], {
+                        hour: "2-digit",
+                        minute: "2-digit",
+                        second: "2-digit",
+                      })}
+            </p>
+            {checkpoint.issue && (
+              <Button
+                disabled={processing || checkpoint.saving}
+                onClick={() => void checkpoint.flush()}
+              >
+                Retry save
+              </Button>
+            )}
+            <Button
+              disabled={processing || restoringReview}
+              onClick={() => void saveAndExit()}
+            >
+              Save and exit
+            </Button>
+          </div>
+          {checkpoint.issue && (
+            <p className="negative" role="alert">
+              {checkpoint.issue}
+            </p>
+          )}
+        </section>
+      )}
+      {step === 0 && real && savedIndex.currentData && (
         <section className="panel event-section">
+          <div className="panel-header">
+            <h2>Saved statement draft</h2>
+          </div>
+          <p className="phase3-break">{savedIndex.currentData.fileName}</p>
+          {savedIndex.currentData.unreadable && (
+            <p role="alert">
+              The saved file could not be opened. Restore the server's draft key
+              or start a new import.
+            </p>
+          )}
+          <p>
+            {data.accounts.find(
+              ({ id }) => id === savedIndex.currentData?.accountId,
+            )?.name ?? "Choose a destination account"}
+            {" \u00b7 "}
+            {savedIndex.currentData.selectedCount} selected
+          </p>
+          <p>
+            Saved {new Date(savedIndex.currentData.savedAt).toLocaleString()}
+            {" \u00b7 "}Expires{" "}
+            {new Date(savedIndex.currentData.expiresAt).toLocaleString()}
+          </p>
+          <div className="finance-actions">
+            <Button
+              variant="primary"
+              disabled={processing || savedIndex.currentData.unreadable}
+              onClick={() =>
+                savedIndex.currentData &&
+                void openSavedReview(savedIndex.currentData)
+              }
+            >
+              Resume draft
+            </Button>
+            <Button
+              disabled={processing}
+              onClick={() =>
+                setDiscardSaved(savedIndex.currentData ?? undefined)
+              }
+            >
+              Start new
+            </Button>
+          </div>
+        </section>
+      )}
+      {step === 0 && !(real && savedIndex.currentData) && (
+        <section className="panel event-section">
+          {real && file?.format === "pdf" && (
+            <p className="empty-text">
+              The PDF and review choices are saved privately for seven days
+              after the last save.
+            </p>
+          )}
           {authenticated && (
             <div
               className="finance-actions"
@@ -533,19 +1096,23 @@ export function ImportWizard({
               aria-label="Statement source"
             >
               <Button
+                variant={real ? "primary" : "outline"}
                 aria-pressed={real}
                 onClick={() => {
+                  if (real) return;
                   reset();
-                  setReal(true);
+                  setSample(false);
                 }}
               >
                 Upload PDF, CSV or XLSX
               </Button>
               <Button
+                variant={sample ? "primary" : "outline"}
                 aria-pressed={!real}
                 onClick={() => {
+                  if (sample) return;
                   reset();
-                  setReal(false);
+                  setSample(true);
                 }}
               >
                 Use a synthetic fixture
@@ -555,12 +1122,14 @@ export function ImportWizard({
           <div className="panel-header">
             <div>
               <h2>
-                {real ? "Choose a statement file" : "Choose a demo statement"}
+                {real ? "Choose a statement file" : "Choose a sample statement"}
               </h2>
               <p>
                 {real
                   ? "Upload an INR statement up to 4 MiB. PDFs can contain up to 20 pages. Review selected rows before posting."
-                  : "Simulated extraction uses the selected fixture. PDF, CSV, and XLSX selection checks format and size only. Use fictional data."}
+                  : authenticated
+                    ? "Run a built-in sample to try the review workflow. Choose file upload to extract a statement."
+                    : "Demo mode uses fictional transactions. Sign in to extract rows from a statement."}
               </p>
             </div>
           </div>
@@ -646,49 +1215,53 @@ export function ImportWizard({
               </label>
             )}
           </div>
-          <div
-            className="statement-drop"
-            data-dragged={dragged}
-            onDragOver={(e) => {
-              e.preventDefault();
-              setDragged(true);
-            }}
-            onDragLeave={() => setDragged(false)}
-            onDrop={(e) => {
-              e.preventDefault();
-              setDragged(false);
-              setFile(e.dataTransfer.files[0]);
-            }}
-          >
-            <FileUp size={27} aria-hidden="true" />
-            <strong>
-              {real ? "Drop a statement file here" : "Drop a demo file here"}
-            </strong>
-            <small>
-              {real
-                ? "PDF, CSV or XLSX up to 4 MiB. Scanned PDFs use English OCR."
-                : "PDF, CSV, or XLSX up to 10 MB. The file contents stay untouched."}
-            </small>
-            <input
-              ref={filePicker}
-              aria-label={real ? "Select statement file" : "Select demo file"}
-              type="file"
-              accept=".pdf,.csv,.xlsx"
-              hidden
-              onChange={(e) => {
-                setFile(e.target.files?.[0]);
-                e.target.value = "";
+          {(real || !authenticated) && (
+            <div
+              className="statement-drop"
+              data-dragged={dragged}
+              onDragOver={(e) => {
+                e.preventDefault();
+                setDragged(true);
               }}
-            />
-            <Button onClick={() => filePicker.current?.click()}>
-              Browse files
-            </Button>
-            {metadata && (
-              <p className="positive" role="status">
-                {metadata} · {real ? "ready to extract" : "metadata accepted"}
-              </p>
-            )}
-          </div>
+              onDragLeave={() => setDragged(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setDragged(false);
+                setFile(e.dataTransfer.files[0]);
+              }}
+            >
+              <FileUp size={27} aria-hidden="true" />
+              <strong>
+                {real
+                  ? "Drop a statement file here"
+                  : "Drop a sample file to check its format"}
+              </strong>
+              <small>
+                {real
+                  ? "PDF, CSV or XLSX up to 4 MiB. Scanned PDFs use English OCR."
+                  : "PDF, CSV, or XLSX up to 10 MB. The file contents stay untouched."}
+              </small>
+              <input
+                ref={filePicker}
+                aria-label={real ? "Select statement file" : "Select demo file"}
+                type="file"
+                accept=".pdf,.csv,.xlsx"
+                hidden
+                onChange={(e) => {
+                  setFile(e.target.files?.[0]);
+                  e.target.value = "";
+                }}
+              />
+              <Button onClick={() => filePicker.current?.click()}>
+                Browse files
+              </Button>
+              {metadata && (
+                <p className="positive phase3-break" role="status">
+                  {metadata} · {real ? "ready to extract" : "metadata accepted"}
+                </p>
+              )}
+            </div>
+          )}
           {fileIssue && (
             <p className="negative" role="alert">
               {fileIssue}
@@ -697,17 +1270,21 @@ export function ImportWizard({
           <div className="finance-actions">
             <Button
               variant="primary"
-              disabled={Boolean(context)}
+              disabled={Boolean(context) || (real && !file)}
               onClick={() => {
                 setFileIssue("");
                 void start();
               }}
             >
-              {real ? "Extract statement" : "Use demo statement"}
+              {real
+                ? "Extract statement"
+                : authenticated
+                  ? "Run sample import"
+                  : "Use demo statement"}
             </Button>
-            {!real && metadata && (
-              <Button disabled={Boolean(context)} onClick={() => void start()}>
-                Simulate selected file
+            {!authenticated && (
+              <Button asChild>
+                <Link to="/login">Sign in to extract a statement</Link>
               </Button>
             )}
             {context && (
@@ -723,9 +1300,11 @@ export function ImportWizard({
               <h2>
                 {real
                   ? uploaded
-                    ? "Map statement columns"
+                    ? uploaded.pdf
+                      ? "Check your statement"
+                      : "Map statement columns"
                     : "Extract statement"
-                  : "Simulated extraction"}
+                  : "Sample statement"}
               </h2>
               <p>
                 {spec.institution} · {spec.period}
@@ -778,43 +1357,157 @@ export function ImportWizard({
               attemptsLeft={pdf.attemptsLeft}
               pending={processing}
               issue={passwordIssue}
-              cancel={reset}
+              cancel={restoringReview ? cancelRestoration : reset}
               unlock={(password) => void submitPdfPassword(password)}
             />
           )}
-          {real && uploaded && mapping && (
+          {resumeProgress?.progress.mapping && uploaded && (
+            <p role="status">
+              Open Review transactions to restore the saved row choices.
+            </p>
+          )}
+          {real && uploaded && mapping && !draftUnavailable && (
             <MappingForm
               upload={uploaded}
               mapping={mapping}
               change={(next) => {
-                setMapping(next);
+                setMapping({ ...next, corrections: undefined });
                 setResult(undefined);
-                setContext(undefined);
                 setFileSummary(undefined);
+                setIssue(
+                  mapping.corrections?.length
+                    ? "Review the changed mapping and check your prior corrections again."
+                    : "",
+                );
               }}
-              submit={() => void validateMapping()}
+              submit={() =>
+                void validateMapping(mapping, Boolean(uploaded.pdf))
+              }
               pending={processing}
+              destination={
+                uploaded.pdf && (
+                  <div className="statement-destination">
+                    <label>
+                      Destination account
+                      <select
+                        value={
+                          availableAccounts.some(
+                            ({ id }) => id === spec.accountId,
+                          )
+                            ? spec.accountId
+                            : ""
+                        }
+                        disabled={processing}
+                        required
+                        aria-describedby={
+                          [
+                            context?.previewId &&
+                              "statement-destination-change",
+                            mismatch && "statement-account-warning",
+                          ]
+                            .filter(Boolean)
+                            .join(" ") || undefined
+                        }
+                        onChange={(event) => {
+                          const next = availableAccounts.find(
+                            ({ id }) => id === event.target.value,
+                          );
+                          if (!next) return;
+                          update({
+                            ...spec,
+                            accountId: next.id,
+                            institution: next.institution || next.name,
+                          });
+                          setAcceptedDestination("");
+                          setContext(undefined);
+                          setResumeProgress(undefined);
+                          setReviewedMapping(undefined);
+                          setRows([]);
+                          setResult(undefined);
+                          setFileSummary(undefined);
+                          setCommitId(undefined);
+                        }}
+                      >
+                        <option value="" disabled>
+                          Choose an active account
+                        </option>
+                        {availableAccounts.map((account) => (
+                          <option key={account.id} value={account.id}>
+                            {statementAccountLabel(account)} {"\u00b7"} Opening
+                            balance date {dayLabel(account.openingDate)}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    {(context?.previewId ||
+                      resumeProgress?.progress.mapping) && (
+                      <small id="statement-destination-change">
+                        Selecting a different account clears row edits and
+                        selections.
+                      </small>
+                    )}
+                    {mismatch && (
+                      <div className="statement-account-warning">
+                        <p role="alert" id="statement-account-warning">
+                          <strong>Possible account mismatch.</strong> {mismatch}{" "}
+                          Choose the correct account or confirm this
+                          destination.
+                        </p>
+                        <label className="phase3-check">
+                          <input
+                            type="checkbox"
+                            disabled={processing}
+                            checked={destinationResolved}
+                            onChange={(event) =>
+                              setAcceptedDestination(
+                                event.target.checked ? mismatch : "",
+                              )
+                            }
+                          />
+                          Use {destination?.name} for this statement anyway
+                        </label>
+                      </div>
+                    )}
+                  </div>
+                )
+              }
+              blocked={
+                Boolean(uploaded.pdf) &&
+                (!destinationResolved ||
+                  !availableAccounts.some(({ id }) => id === spec.accountId))
+              }
             />
           )}
-          {fileSummary && <ExtractionIssues summary={fileSummary} />}
+          {extractionIssues}
           <div className="finance-actions">
-            <Button
-              onClick={() => {
-                extraction.current?.abort();
-                setProcessing(false);
-                if (real) reset();
-                else move(0);
-              }}
-            >
-              {processing && file?.format === "pdf"
-                ? "Cancel extraction"
-                : "Back"}
-            </Button>
-            {result?.state === "completed" && !previewStale && (
-              <Button variant="primary" onClick={() => move(2)}>
-                Continue to classification
+            {draftUnavailable ? (
+              restoringReview ? (
+                <Button onClick={cancelRestoration}>Cancel restore</Button>
+              ) : context ? (
+                <Button onClick={() => move(3)}>Back to review</Button>
+              ) : null
+            ) : (
+              <Button
+                onClick={() => {
+                  extraction.current?.abort();
+                  setProcessing(false);
+                  if (real) reset();
+                  else move(0);
+                }}
+              >
+                {processing && file?.format === "pdf"
+                  ? "Cancel extraction"
+                  : "Back"}
               </Button>
             )}
+            {!pdfFlow &&
+              result?.state === "completed" &&
+              !previewStale &&
+              !draftUnavailable && (
+                <Button variant="primary" onClick={() => move(2)}>
+                  Continue to classification
+                </Button>
+              )}
             {result?.state === "failed" && !uploaded && (
               <Button onClick={() => void start()}>Retry extraction</Button>
             )}
@@ -855,12 +1548,29 @@ export function ImportWizard({
       )}
       {step === 3 && context && (
         <>
-          <ReviewTable rows={rows} context={context} onChange={setRows} />
+          {restoreNotice && (
+            <p className="panel" role="status">
+              {restoreNotice}
+            </p>
+          )}
+          {extractionIssues}
+          <div inert={processing}>
+            <ReviewTable
+              rows={rows}
+              context={context}
+              onChange={setRows}
+              onChangeDestination={uploaded?.pdf ? () => move(1) : undefined}
+              pdfFile={pdfFile}
+              summary={fileSummary}
+            />
+          </div>
           <div className="finance-actions">
-            <Button onClick={() => move(2)}>Back</Button>
+            <Button disabled={processing} onClick={() => move(pdfFlow ? 1 : 2)}>
+              Back
+            </Button>
             <Button
               variant="primary"
-              disabled={!selected.length}
+              disabled={!selected.length || processing}
               onClick={() => move(4)}
             >
               Review confirmation
@@ -874,16 +1584,60 @@ export function ImportWizard({
             <div>
               <h2>Confirm ledger import</h2>
               <p>
-                {context.name} · {context.period}. The selected rows will be
-                validated again before saving.
+                {context.name}
+                {account ? " \u00b7 " + account.name : ""}
+                {fileSummary?.dateRange
+                  ? " \u00b7 " +
+                    dayLabel(fileSummary.dateRange.from) +
+                    " to " +
+                    dayLabel(fileSummary.dateRange.through)
+                  : " \u00b7 " + context.period}
+                . The selected rows will be validated again before saving.
               </p>
             </div>
           </div>
           <SummaryCards
             items={[
               { label: "Selected rows", value: selected.length },
+              {
+                label: "Unresolved candidates",
+                value: fileSummary?.rejected.length ?? 0,
+              },
+              {
+                label: "Unselected normalized rows",
+                value: rows.length - selected.length,
+              },
+              ...(fileSummary?.completeness
+                ? [
+                    {
+                      label: "Extracted statement debits",
+                      value: inr(fileSummary.completeness.debit),
+                    },
+                    {
+                      label: "Extracted statement credits",
+                      value: inr(fileSummary.completeness.credit),
+                    },
+                  ]
+                : []),
+              ...(impact
+                ? [
+                    {
+                      label: "Selected account balance change",
+                      value: inr(impact.inflows - impact.outflows),
+                    },
+                  ]
+                : []),
               { label: "Income", value: inr(summary.income) },
-              { label: "Net expenses", value: inr(summary.expenses) },
+              {
+                label: "Expenses before refunds",
+                value: inr(
+                  selectedTransactions.reduce(
+                    (sum, row) =>
+                      sum + (row.type === "expense" ? row.amountInPaise : 0),
+                    0,
+                  ),
+                ),
+              },
               {
                 label: "Transfers",
                 value: inr(
@@ -920,20 +1674,22 @@ export function ImportWizard({
               { label: "Skipped duplicate rows", value: skipped },
             ]}
           />
-          {fileSummary && <ExtractionIssues summary={fileSummary} />}
-          {fileSummary &&
-            (fileSummary.rejected.length > 0 ||
-              fileSummary.warnings.length > 0) && (
-              <label className="finance-check">
-                <input
-                  type="checkbox"
-                  checked={acknowledgeIssues}
-                  onChange={(e) => setAcknowledgeIssues(e.target.checked)}
-                />
-                I reviewed the warnings and will post only the selected valid
-                rows.
-              </label>
-            )}
+          {extractionIssues}
+          {needsPostingAcknowledgement && (
+            <label className="finance-check">
+              <input
+                type="checkbox"
+                checked={acknowledgeIssues}
+                onChange={(e) => setAcknowledgeIssues(e.target.checked)}
+              />
+              I reviewed the warnings and will post only the selected valid
+              rows.
+              {unreviewed > 0 &&
+                " This leaves " +
+                  unreviewed +
+                  " unreviewed rows out of the import."}
+            </label>
+          )}
           {previewStale && (
             <p className="warning" role="status">
               The workspace changed. Validate the mapping again to refresh this
@@ -942,7 +1698,7 @@ export function ImportWizard({
           )}
           <div className="finance-actions">
             <Button onClick={() => move(3)}>Back to review</Button>
-            {context.previewId && (
+            {context.previewId && !draftUnavailable && (
               <Button onClick={() => move(1)}>Review statement again</Button>
             )}
             <Button
@@ -951,12 +1707,8 @@ export function ImportWizard({
               disabled={
                 processing ||
                 previewStale ||
-                Boolean(
-                  fileSummary &&
-                  (fileSummary.rejected.length ||
-                    fileSummary.warnings.length) &&
-                  !acknowledgeIssues,
-                )
+                draftUnavailable ||
+                (needsPostingAcknowledgement && !acknowledgeIssues)
               }
             >
               {processing ? "Saving import…" : "Confirm import"}
@@ -970,8 +1722,15 @@ export function ImportWizard({
             <div>
               <h2>Import complete</h2>
               <p>
-                {selected.length} transactions saved · Batch {commitId}
+                {receipt?.posted ?? selected.length} transactions saved · Batch{" "}
+                {commitId}
               </p>
+              {receipt?.posted !== undefined && (
+                <p>
+                  {receipt.duplicates ?? 0} duplicates skipped ·{" "}
+                  {receipt.excluded ?? 0} other candidates excluded
+                </p>
+              )}
             </div>
           </div>
           <div className="finance-actions">
@@ -980,10 +1739,40 @@ export function ImportWizard({
                 View imported transactions
               </Link>
             </Button>
-            <Button onClick={reset}>Start another import</Button>
+            <Button
+              onClick={() => {
+                reset();
+                setSample(false);
+              }}
+            >
+              Start another import
+            </Button>
           </div>
         </section>
       )}
+      {draftUnavailable &&
+        !restoringReview &&
+        (file || savedPdf) &&
+        mapping && (
+          <section className="panel event-section">
+            <div role="alert">
+              <h2>Restore statement review</h2>
+              <p>
+                The server preview is unavailable. Restore the draft to check
+                the matching rows again.
+              </p>
+            </div>
+            <div className="finance-actions">
+              <Button
+                variant="primary"
+                disabled={processing}
+                onClick={() => void restoreReview()}
+              >
+                Restore statement review
+              </Button>
+            </div>
+          </section>
+        )}
       {issue && (
         <p className="panel negative" role="alert">
           {issue}
@@ -991,23 +1780,77 @@ export function ImportWizard({
       )}
       {draftActive && (
         <div className="finance-actions">
-          <Button variant="ghost" onClick={() => setDiscard(true)}>
+          <Button
+            variant="ghost"
+            disabled={checkpoint.saving || processing}
+            onClick={() => setDiscard(true)}
+          >
             Discard draft
           </Button>
         </div>
       )}
       {history}
+      {correction && mapping && (
+        <ExtractionCorrection
+          key={correction.row}
+          candidate={correction}
+          file={pdfFile}
+          pending={processing}
+          issue={issue}
+          cancel={() => {
+            setCorrection(undefined);
+            setIssue("");
+          }}
+          save={(entry) =>
+            validateMapping({
+              ...mapping,
+              corrections: [...(mapping.corrections ?? []), entry],
+            })
+          }
+        />
+      )}
       {rules && <MerchantRules rows={rows} onClose={() => setRules(false)} />}
-      {(discard || blocker.state === "blocked") && (
+      {(discardSaved || discard || blocker.state === "blocked") && (
         <ConfirmAction
-          title="Discard unfinished import?"
-          description="Your current statement draft and review changes will be discarded."
-          label="Discard import"
+          title={
+            blocker.state === "blocked" && savedPdf
+              ? "Save and leave this review?"
+              : "Discard unfinished import?"
+          }
+          description={
+            blocker.state === "blocked" && savedPdf
+              ? "Resume the draft from Statement Import when you return."
+              : "Your current statement draft and review changes will be discarded."
+          }
+          label={
+            blocker.state === "blocked" && savedPdf
+              ? "Save and leave"
+              : "Discard import"
+          }
           onClose={() => {
             setDiscard(false);
+            setDiscardSaved(undefined);
             blocker.reset?.();
           }}
-          onConfirm={() => {
+          onConfirm={async () => {
+            if (blocker.state === "blocked" && savedPdf) {
+              if (!(await checkpoint.flush())) {
+                blocker.reset?.();
+                return;
+              }
+              reset();
+              blocker.proceed?.();
+              return;
+            }
+            const target =
+              discardSaved ??
+              (discard && savedPdf
+                ? ((await checkpoint.flush()) ?? checkpoint.summary)
+                : undefined);
+            if (target) {
+              await removeSavedReview(target);
+              return;
+            }
             reset();
             blocker.proceed?.();
           }}

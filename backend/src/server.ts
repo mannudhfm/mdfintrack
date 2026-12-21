@@ -2,6 +2,7 @@ import { once } from "node:events";
 import pino from "pino";
 import { createApp } from "./app.js";
 import { readConfig } from "./config/env.js";
+import { purgeExpiredSavedPdfs } from "./statements/saved-pdf.js";
 import { createDatabase } from "./repositories/database.js";
 
 async function main() {
@@ -30,6 +31,7 @@ async function main() {
       db: database.prisma,
       origin: config.AUTH_ORIGIN,
       secret: config.AUTH_SECRET,
+      draftSecret: config.STATEMENT_DRAFT_SECRET,
       secure: config.AUTH_ORIGIN.startsWith("https://"),
     },
     development:
@@ -53,10 +55,19 @@ async function main() {
     { host: config.HOST, port: config.PORT },
     "HTTP server listening",
   );
+  const purge = () => {
+    void purgeExpiredSavedPdfs(database.prisma).catch(() =>
+      logger.warn("Expired PDF draft cleanup could not run"),
+    );
+  };
+  // Access checks enforce expiration independently of this cleanup interval.
+  const draftCleanup = setInterval(purge, 15 * 60_000).unref();
+  purge();
   let closing = false;
   const shutdown = () => {
     if (closing) return;
     closing = true;
+    clearInterval(draftCleanup);
     const forced = setTimeout(() => process.exit(1), 8000);
     forced.unref();
     server.close((error) => {

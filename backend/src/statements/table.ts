@@ -14,7 +14,12 @@ export type Cell = {
   text: string;
   kind?: "number" | "formula" | "error" | "uncertain";
 };
-export type TableRow = { number: number; cells: Cell[]; source?: PdfSource };
+export type TableRow = {
+  number: number;
+  cells: Cell[];
+  source?: PdfSource;
+  issue?: string;
+};
 export type Table = {
   name: string;
   rows: TableRow[];

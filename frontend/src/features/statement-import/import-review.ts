@@ -1,3 +1,5 @@
+import { dayLabel } from "../../utils/format.js";
+import { statementAccountLabel } from "./destination-account.js";
 import { normalize } from "./statement-text.js";
 import { createCategorizer, type Suggestion } from "./categorization.js";
 import { differenceInCalendarDays, parseISO } from "date-fns";
@@ -9,6 +11,7 @@ import {
   dateSchema,
   monthSchema,
   moneySchema,
+  type Account,
   type Dataset,
   type Transaction,
   type TransactionType,
@@ -21,9 +24,11 @@ import type {
 
 export type ReviewRow = ExtractedRow & {
   sourceDate?: string;
+  sourceAnchor?: string;
   sourceMerchant?: string;
   suggestion?: Suggestion;
   rememberMerchant?: boolean;
+  excluded?: boolean;
   type: TransactionType | "";
   classStatus:
     | "Matched rule"
@@ -45,6 +50,7 @@ export type StatementContext = StatementSpec & {
   name: string;
   previewId?: string;
   previewRevision?: number;
+  savedPdfVersion?: number;
   acknowledgeIssues?: boolean;
 };
 export type ImportRequest = {
@@ -80,12 +86,19 @@ export function classify(
   data: Dataset,
   categorize = createCategorizer(data),
 ): ReviewRow {
+  const suggestion = categorize(row, accountId);
   const base: ReviewRow = {
     ...row,
     sourceDate: row.date,
     sourceMerchant: row.merchant,
+    merchant: (suggestion.merchant || row.merchant).slice(0, 80),
     accountId,
-    type: "",
+    type:
+      row.source &&
+      suggestion.type &&
+      allowedStatementTypes(row).includes(suggestion.type)
+        ? suggestion.type
+        : "",
     classStatus: "Needs review",
     categoryId: "",
     subcategoryId: "",
@@ -95,10 +108,12 @@ export function classify(
     selected: false,
     keepSeparate: false,
   };
-  const suggestion = categorize(row, accountId);
   if (suggestion.categoryId && suggestion.type) {
     const matched =
-      suggestion.source === "User merchant rule" && !suggestion.reviewRequired;
+      suggestion.source === "User merchant rule" &&
+      !suggestion.reviewRequired &&
+      !row.corrected &&
+      !row.warnings?.length;
     return {
       ...base,
       suggestion,
@@ -154,7 +169,13 @@ export function transferSides(row: ReviewRow): [string, string] {
 export function allowedStatementTypes(row: ExtractedRow): TransactionType[] {
   const description = normalize(row.description);
   if (
-    /\b(credit card (?:repayment|payment|bill pay)|own account|internal transfer|self transfer)\b/.test(
+    /\b(?:loan (?:repayment|disbursement|emi)|principal repayment|emi (?:payment|instalment)|event contribution|contribution receipt)\b/u.test(
+      description,
+    )
+  )
+    return [];
+  if (
+    /\b(credit card (?:repayment|payment|bill pay)|own account|internal transfer|self transfer|cash withdrawal|cash deposit|atm withdrawal)\b/.test(
       description,
     )
   )
@@ -242,14 +263,27 @@ export function duplicateChecker(
           "This source row or bank reference was previously imported.",
         matchId: receipt.id,
       };
-    if (
-      byId.get(row.rowId)?.some((peer) => peer !== row) ||
-      (reference !== undefined &&
-        byReference.get(reference)?.some((peer) => peer !== row))
-    )
+    if (byId.get(row.rowId)?.some((peer) => peer !== row))
       return {
         status: "Confirmed",
         explanation: "Repeated source identity within this statement.",
+      };
+    const referencePeers =
+      reference === undefined ? [] : (byReference.get(reference) ?? []);
+    const repeatedReference =
+      referencePeers.length > 1 &&
+      referencePeers.every(
+        (peer) =>
+          peer.date === row.date &&
+          peer.amount === row.amount &&
+          peer.direction === row.direction &&
+          normalize(peer.description) === description,
+      );
+    if (repeatedReference && referencePeers[0]?.rowId !== row.rowId)
+      return {
+        status: "Confirmed",
+        explanation:
+          "An earlier source row has the same bank reference and financial movement.",
       };
     const bankId = reference === undefined ? undefined : banks.get(reference);
     if (bankId)
@@ -259,7 +293,14 @@ export function duplicateChecker(
           "Bank reference already exists for this account and institution.",
         matchId: bankId,
       };
-    let possible: Duplicate | undefined;
+    let possible: Duplicate | undefined =
+      referencePeers.length > 1 && !repeatedReference
+        ? {
+            status: "Possible",
+            explanation:
+              "This bank reference appears on different movements. Verify the original; only one row can use the reference.",
+          }
+        : undefined;
     for (const item of amounts.get(row.amount) ?? []) {
       if (!affectsAccount(item, row.accountId)) continue;
       if (
@@ -326,6 +367,12 @@ export function duplicateChecker(
       ?.some(
         (peer) =>
           peer !== row &&
+          !(
+            repeatedReference &&
+            reference !== undefined &&
+            peer.reference &&
+            normalizeReference(peer.reference) === reference
+          ) &&
           ((peer.direction === row.direction &&
             normalize(peer.description) === description) ||
             (peer.type === "transfer" &&
@@ -351,7 +398,27 @@ export function duplicateStatus(
   return duplicateChecker(context, data, peers).check(row);
 }
 
+export function postingAccountIssue(
+  account: Account | undefined,
+  date: string,
+) {
+  if (!account || account.archived)
+    return "The selected posting account is unavailable. Choose an active destination account.";
+  if (date && date < account.openingDate)
+    return (
+      statementAccountLabel(account) +
+      " has an opening balance date of " +
+      dayLabel(account.openingDate) +
+      ". This transaction posts on " +
+      dayLabel(date) +
+      "."
+    );
+  return "";
+}
+
 export function rowIssue(row: ReviewRow, data: Dataset): string {
+  if (!allowedStatementTypes(row).length)
+    return "Use the loan or event contribution workflow to record this movement, then leave this candidate unselected.";
   if (
     !row.type ||
     row.classStatus === "Suggested category" ||
@@ -368,11 +435,9 @@ export function rowIssue(row: ReviewRow, data: Dataset): string {
     return "Check the merchant, posting date, and amount.";
   if (!allowedStatementTypes(row).includes(row.type))
     return "This type does not match the statement movement. Owned-account transfers and card repayments must stay transfers.";
-  const account = data.accounts.find(
-    ({ id, archived }) => id === row.accountId && !archived,
-  );
-  if (!account || account.openingDate > row.date)
-    return "Choose an active account already open on the posting date.";
+  const account = data.accounts.find(({ id }) => id === row.accountId);
+  const accountIssue = postingAccountIssue(account, row.date);
+  if (accountIssue) return accountIssue;
   if (row.type === "expense" || row.type === "income") {
     const category = data.categories.find(({ id }) => id === row.categoryId);
     if (
@@ -462,7 +527,12 @@ export function toLedgerTransaction(
     statementKey: context.key,
     rowId: row.rowId,
     reference: row.reference,
-    description: row.description,
+    description:
+      row.corrected &&
+      row.raw?.description?.trim() &&
+      row.raw.description.length <= 500
+        ? row.raw.description
+        : row.description,
     originalDate: row.sourceDate ?? row.date,
     direction: row.direction,
     fingerprint: sourceIdentity(row, context).fingerprint,

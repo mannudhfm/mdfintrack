@@ -383,7 +383,8 @@ export function financeRoutes(
       body: z.output<S>,
       req: Request,
       res: Response,
-    ) => Change,
+      context: { tx: Tx; workspace: string; sessionId: string },
+    ) => Change | Promise<Change>,
     status = 200,
   ) => {
     router[method](
@@ -398,7 +399,8 @@ export function financeRoutes(
           res,
           method.toUpperCase() + " " + path,
           body,
-          (data) => handler(data, body as z.output<S>, req, res),
+          (data, context) =>
+            handler(data, body as z.output<S>, req, res, context),
           status,
         );
       },

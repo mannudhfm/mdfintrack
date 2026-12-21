@@ -1,5 +1,10 @@
 import { mkdir, writeFile } from "node:fs/promises";
-import { fictionalPdfPassword, pdfStatement } from "./pdf-statements.js";
+import {
+  changingLayoutStatement,
+  fictionalPdfPassword,
+  pdfStatement,
+  wrappedHeadingStatement,
+} from "./pdf-statements.js";
 
 const directory = new URL("../../../statements/", import.meta.url);
 await mkdir(directory, { recursive: true });
@@ -15,8 +20,17 @@ for (const [name, options] of [
     { flag: "wx" },
   );
 }
+for (const [name, fixture] of [
+  ["fictional-layout-61", changingLayoutStatement()],
+  ["fictional-layout-61-correction", changingLayoutStatement(false, 0)],
+  ["fictional-wrapped-heading-61", wrappedHeadingStatement()],
+] as const) {
+  await writeFile(new URL(name + ".pdf", directory), await fixture.file, {
+    flag: "wx",
+  });
+}
 console.log(
-  "Generated four fictional statements in statements/. The fixture password is " +
+  "Generated seven fictional statements in statements/. The fixture password is " +
     fictionalPdfPassword +
     ".",
 );

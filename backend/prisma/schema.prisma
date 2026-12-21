@@ -234,6 +234,23 @@ model IdempotencyRecord {
 }
 
 /// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model SavedPdfDraft {
+  workspace_id   String    @id @db.Uuid
+  id             String    @unique @db.Uuid
+  file_bytes     Bytes
+  digest         Bytes
+  review_bytes   Bytes
+  version        Int       @default(0)
+  request_id     String?   @db.Uuid
+  selected_count Int       @default(0)
+  saved_at       DateTime  @db.Timestamptz(6)
+  expires_at     DateTime  @db.Timestamptz(6)
+  workspace      Workspace @relation(fields: [workspace_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([expires_at], map: "saved_pdf_draft_expiry_idx")
+  @@map("saved_pdf_draft")
+}
+
 model ImportBatch {
   workspace_id       String      @db.Uuid
   id                 String      @db.VarChar(160)
@@ -688,6 +705,7 @@ model Workspace {
   event_allocation     EventAllocation[]
   idempotency_record   IdempotencyRecord[]
   import_batch         ImportBatch[]
+  saved_pdf_draft      SavedPdfDraft?
   import_row           ImportRow[]
   ledger_transaction   LedgerTransaction[]
   loan                 Loan[]

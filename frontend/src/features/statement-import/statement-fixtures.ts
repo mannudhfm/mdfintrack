@@ -1,4 +1,5 @@
 import type { directions, statementTypes } from "../financial/model.js";
+import type { MappingField, PdfSource } from "./upload-contract.js";
 
 export const institutions = [
   "SBI",
@@ -33,6 +34,10 @@ export type ExtractedRow = {
   amount: number;
   runningBalance?: number;
   reference?: string;
+  source?: PdfSource;
+  raw?: Partial<Record<MappingField, string>>;
+  corrected?: boolean;
+  warnings?: string[];
 };
 export type Extraction =
   | { state: "completed"; key: string; name: string; rows: ExtractedRow[] }

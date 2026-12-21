@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import { raw, Router } from "express";
+import { raw, Router, type RequestHandler } from "express";
+import type { Logger } from "pino";
 import { z } from "zod";
 import type { PrismaClient } from "../generated/prisma/client.js";
 import { ApiError, invalid, input, missing } from "../http/errors.js";
@@ -26,7 +27,9 @@ import { makeFixture } from "../../../frontend/src/features/statement-import/sta
 import {
   STATEMENT_MAX_BYTES,
   STATEMENT_MAX_ROWS,
+  type PdfLayout,
 } from "../../../frontend/src/features/statement-import/upload-contract.js";
+import { destinationMismatch } from "../../../frontend/src/features/statement-import/destination-account.js";
 import { extractStatement } from "../statements/extract.js";
 import {
   mappingSchema,
@@ -34,7 +37,8 @@ import {
   previewTables,
 } from "../statements/normalize.js";
 import { statementDrafts } from "../statements/drafts.js";
-import { pdfJobs } from "../statements/pdf-jobs.js";
+import { savedPdfs, savedRowAnchor } from "../statements/saved-pdf.js";
+import { assertPdf, pdfJobs } from "../statements/pdf-jobs.js";
 import { readPdfLimits } from "../statements/pdf-limits.js";
 import { StatementError } from "../statements/table.js";
 import {
@@ -57,6 +61,17 @@ const spec = z.strictObject({
   type: z.enum(statementTypes),
   fixture: z.enum(["everyday", "mixed", "empty", "failure"]),
 });
+function destinationIssue(
+  data: Dataset,
+  setup: z.infer<typeof spec>,
+  pdf?: PdfLayout,
+) {
+  const issue = specIssue(setup, data);
+  if (issue) throw invalid(issue);
+  const account = findOwned(data.accounts, setup.accountId);
+  return pdf ? destinationMismatch(pdf, account) : "";
+}
+
 const selection = z.strictObject({
   rowId: idField,
   selected: z.boolean(),
@@ -81,12 +96,51 @@ const confirm = z.union([
   syntheticConfirm,
   z.strictObject({
     previewId: z.uuid(),
+    savedPdfVersion: z.number().int().nonnegative().optional(),
     acknowledgeIssues: z.boolean(),
     rows: z.array(selection).min(1).max(STATEMENT_MAX_ROWS),
   }),
 ]);
 const statementUpload = spec.omit({ fixture: true });
 const upload = statementUpload.extend({ format: z.enum(["csv", "xlsx"]) });
+const draftReviewBody = mappingSchema.extend({
+  destinationAccountId: idField.optional(),
+  acknowledgeAccountMismatch: z.boolean().optional(),
+});
+const pdfUpload = statementUpload.extend({ draftId: z.uuid().optional() });
+const optionalId = z.union([idField, z.literal("")]);
+const savedEdit = z.strictObject({
+  rowId: idField,
+  anchor: z.string().regex(/^[0-9a-f]{64}$/u),
+  selected: z.boolean(),
+  excluded: z.boolean().optional(),
+  classStatus: z.enum([
+    "Matched rule",
+    "Suggested category",
+    "Needs review",
+    "Uncategorized",
+    "Reviewed",
+  ]),
+  type: z.union([z.enum(transactionTypes), z.literal("")]),
+  categoryId: optionalId,
+  subcategoryId: optionalId,
+  eventId: optionalId,
+  counterpartId: optionalId,
+  originalId: optionalId,
+  rememberMerchant: z.boolean().optional(),
+  keepSeparate: z.boolean(),
+  merchant: z.string().max(80).optional(),
+});
+const savedProgressBody = z.strictObject({
+  version: z.number().int().nonnegative().max(2_147_483_646),
+  requestId: z.uuid(),
+  progress: z.strictObject({
+    accountId: idField,
+    mapping: mappingSchema.optional(),
+    reviewRevision: z.number().int().nonnegative().optional(),
+    edits: z.array(savedEdit).max(STATEMENT_MAX_ROWS),
+  }),
+});
 const passwordBody = z.strictObject({ password: z.string().min(1).max(256) });
 const ruleBody = merchantRuleSchema
   .omit({ id: true })
@@ -100,12 +154,20 @@ function extract(data: Dataset, body: z.infer<typeof spec>) {
     : { demo };
 }
 
-export function importApi(db: PrismaClient, guards: Guards, docs: ApiDocs) {
+export function importApi(
+  db: PrismaClient,
+  guards: Guards,
+  docs: ApiDocs,
+  logger: Logger,
+  development: boolean,
+  draftSecret: string,
+) {
   const router = Router();
   const { read, view, write } = financeRoutes(router, db, guards, docs);
   const drafts = statementDrafts();
   const pdfLimits = readPdfLimits();
-  const jobs = pdfJobs(drafts, pdfLimits);
+  const jobs = pdfJobs(drafts, pdfLimits, logger, development);
+  const checkpoints = savedPdfs(db, draftSecret);
   async function setup(
     owner: { workspaceId: string },
     requested: z.infer<typeof statementUpload>,
@@ -133,10 +195,24 @@ export function importApi(db: PrismaClient, guards: Guards, docs: ApiDocs) {
   }
   let activeUploads = 0;
   let activePdfRequests = 0;
+  const admitPdf: RequestHandler = (_req, res, next) => {
+    if (activePdfRequests >= 2)
+      throw new ApiError(
+        429,
+        "STATEMENT_BUSY",
+        "PDF processing is busy. Try again shortly.",
+      );
+    activePdfRequests++;
+    res.once("close", () => {
+      activePdfRequests--;
+    });
+    next();
+  };
   router.post(
     "/imports/pdf",
     guards.requireAuth,
     guards.csrfWrite,
+    admitPdf,
     (req, res, next) => {
       if (!req.is("application/octet-stream"))
         throw new ApiError(
@@ -144,18 +220,8 @@ export function importApi(db: PrismaClient, guards: Guards, docs: ApiDocs) {
           "STATEMENT_FORMAT",
           "Send a PDF statement as binary data.",
         );
-      if (activePdfRequests >= 2)
-        throw new ApiError(
-          429,
-          "STATEMENT_BUSY",
-          "PDF extraction is busy. Try again shortly.",
-        );
-      activePdfRequests++;
       const timer = setTimeout(() => req.destroy(), 15_000).unref();
-      res.once("close", () => {
-        clearTimeout(timer);
-        activePdfRequests--;
-      });
+      res.once("close", () => clearTimeout(timer));
       next();
     },
     raw({
@@ -165,10 +231,172 @@ export function importApi(db: PrismaClient, guards: Guards, docs: ApiDocs) {
     }),
     async (req, res) => {
       const owner = principal(res);
-      const requested = input(statementUpload, req.query);
+      const { draftId, ...requested } = input(pdfUpload, req.query);
       const statement = await setup(owner, requested);
       if (!Buffer.isBuffer(req.body)) throw invalid("Choose a PDF statement.");
-      res.status(202).json(jobs.start(owner, statement, req.body));
+      assertPdf(req.body);
+      let checkpoint;
+      if (draftId) {
+        let name: string;
+        try {
+          name = decodeURIComponent(
+            req.get("X-Statement-Name") ?? "Statement.pdf",
+          );
+        } catch {
+          throw invalid("Choose a PDF with a valid file name.");
+        }
+        const fileName = input(
+          z
+            .string()
+            .trim()
+            .min(1)
+            .max(180)
+            .refine(
+              (value) =>
+                !value.includes("/") &&
+                !value.includes("\\") &&
+                [...value].every((character) => {
+                  const code = character.charCodeAt(0);
+                  return code >= 32 && code !== 127;
+                }),
+            ),
+          name,
+        );
+        checkpoint = await checkpoints.create(
+          owner.workspaceId,
+          draftId,
+          fileName,
+          statement,
+          req.body,
+        );
+      }
+      const status = jobs.start(owner, statement, req.body, checkpoint?.id);
+      res.status(202).json({ ...status, savedDraft: checkpoint });
+    },
+  );
+  router.get("/imports/saved-pdf", guards.requireAuth, async (_req, res) => {
+    res.json(await checkpoints.summary(principal(res).workspaceId));
+  });
+  router.patch(
+    "/imports/saved-pdf/:id",
+    guards.requireAuth,
+    guards.csrfWrite,
+    async (req, res) => {
+      const { version, requestId, progress } = input(
+        savedProgressBody,
+        req.body,
+      );
+      if (
+        (!progress.mapping && progress.edits.length) ||
+        new Set(progress.edits.map(({ rowId }) => rowId)).size !==
+          progress.edits.length
+      )
+        throw invalid("Save distinct row choices against a column mapping.");
+      res.json(
+        await checkpoints.save(
+          principal(res).workspaceId,
+          input(z.uuid(), req.params.id),
+          version,
+          requestId,
+          progress,
+        ),
+      );
+    },
+  );
+  router.post(
+    "/imports/saved-pdf/:id/resume",
+    guards.requireAuth,
+    guards.csrfWrite,
+    admitPdf,
+    async (req, res) => {
+      const owner = principal(res);
+      const { review, bytes } = await checkpoints.load(
+        owner.workspaceId,
+        input(z.uuid(), req.params.id),
+      );
+      const job = jobs.start(
+        owner,
+        { ...review.spec, accountId: review.progress.accountId },
+        bytes,
+        review.summary.id,
+      );
+      res.status(202).json({ review, job });
+    },
+  );
+  router.get(
+    "/imports/saved-pdf/:id/source",
+    guards.requireAuth,
+    admitPdf,
+    async (req, res) => {
+      const bytes = await checkpoints.source(
+        principal(res).workspaceId,
+        input(z.uuid(), req.params.id),
+      );
+      res
+        .set("Content-Disposition", 'inline; filename="statement.pdf"')
+        .set("Content-Security-Policy", "sandbox; default-src 'none'")
+        .type("application/pdf")
+        .send(bytes);
+    },
+  );
+  router.delete(
+    "/imports/saved-pdf/:id",
+    guards.requireAuth,
+    guards.csrfWrite,
+    async (req, res) => {
+      const { version } = input(
+        z.strictObject({ version: z.number().int().nonnegative() }),
+        req.body,
+      );
+      await checkpoints.remove(
+        db,
+        principal(res).workspaceId,
+        input(z.uuid(), req.params.id),
+        version,
+      );
+      res.status(204).end();
+    },
+  );
+  docs.add("/imports/saved-pdf", "get", "Find an active saved PDF", {
+    private: true,
+  });
+  docs.add(
+    "/imports/saved-pdf/{id}",
+    "patch",
+    "Save PDF review choices at a draft version",
+    {
+      private: true,
+      csrf: true,
+      body: savedProgressBody,
+    },
+  );
+  docs.add(
+    "/imports/saved-pdf/{id}/resume",
+    "post",
+    "Re-extract an active saved PDF",
+    {
+      private: true,
+      csrf: true,
+      status: 202,
+    },
+  );
+  docs.add(
+    "/imports/saved-pdf/{id}/source",
+    "get",
+    "Open the authorized saved PDF",
+    {
+      private: true,
+      contentType: "application/pdf",
+    },
+  );
+  docs.add(
+    "/imports/saved-pdf/{id}",
+    "delete",
+    "Delete a saved PDF at a draft version",
+    {
+      private: true,
+      csrf: true,
+      status: 204,
     },
   );
   router.get("/imports/pdf/:id", guards.requireAuth, (req, res) => {
@@ -312,13 +540,21 @@ export function importApi(db: PrismaClient, guards: Guards, docs: ApiDocs) {
       const owner = principal(res);
       const id = input(z.uuid(), req.params.id);
       const draft = drafts.get(id, owner);
-      const mapping = input(mappingSchema, req.body);
+      const { destinationAccountId, acknowledgeAccountMismatch, ...mapping } =
+        input(draftReviewBody, req.body);
+      if (destinationAccountId && !draft.pdf)
+        throw invalid("Destination changes are supported for PDF drafts.");
+      const requested = {
+        ...draft.spec,
+        accountId: destinationAccountId ?? draft.spec.accountId,
+      };
       const normalized = (() => {
         try {
           return normalizeTable(
             draft.tables,
             mapping,
             draft.spec.type === "credit",
+            { period: draft.spec.period, pdf: draft.pdf },
           );
         } catch (error) {
           if (error instanceof StatementError) throw invalid(error.message);
@@ -340,23 +576,37 @@ export function importApi(db: PrismaClient, guards: Guards, docs: ApiDocs) {
       const previewId = randomUUID();
       const response = await readView(db, res, async (tx, workspace) => {
         const { data } = await snapshot(tx, workspace);
-        const issue = specIssue(draft.spec, data);
-        if (issue) throw invalid(issue);
+        const mismatch = destinationIssue(data, requested, draft.pdf);
+        if (mismatch && !acknowledgeAccountMismatch)
+          throw invalid(
+            mismatch + " Choose another account or confirm the destination.",
+          );
+        const account = findOwned(data.accounts, requested.accountId);
+        const destination = {
+          ...requested,
+          institution:
+            account.institution ||
+            (account.id === draft.spec.accountId
+              ? draft.spec.institution
+              : account.name),
+        };
         if (!normalized.rows.length)
           return {
-            state: "failed",
+            state: "failed" as const,
             message:
               "No valid posting rows were found. Review the mapping and errors.",
             summary: normalized.summary,
           };
-        const { context, rows } = makeReview(extraction, draft.spec, data);
+        const { context, rows } = makeReview(extraction, destination, data);
         const { check } = duplicateChecker(context, data, rows);
         return {
-          state: "completed",
+          state: "completed" as const,
           context: { ...context, previewId },
+          mismatch,
           summary: normalized.summary,
           rows: rows.map((row) => ({
             ...row,
+            sourceAnchor: draft.savedPdfId ? savedRowAnchor(row) : undefined,
             duplicate: check(row),
           })),
         };
@@ -366,10 +616,33 @@ export function importApi(db: PrismaClient, guards: Guards, docs: ApiDocs) {
         current.review = {
           id: previewId,
           revision: response.revision,
+          spec: {
+            ...requested,
+            institution: response.data.context.institution,
+          },
+          acknowledgedMismatch: response.data.mismatch,
           extraction,
           summary: normalized.summary,
         };
       } else draft.review = undefined;
+      const returned =
+        response.data.state === "completed" ? response.data.rows : [];
+      logger.info(
+        {
+          format: draft.format,
+          candidates: normalized.summary.extracted,
+          normalized: normalized.rows.length,
+          unresolved: normalized.summary.rejected.length,
+          confirmedDuplicates: returned.filter(
+            (row) => row.duplicate.status === "Confirmed",
+          ).length,
+          possibleDuplicates: returned.filter(
+            (row) => row.duplicate.status === "Possible",
+          ).length,
+          returned: returned.length,
+        },
+        "Statement review prepared",
+      );
       res.json(response);
     },
   );
@@ -380,7 +653,7 @@ export function importApi(db: PrismaClient, guards: Guards, docs: ApiDocs) {
     {
       private: true,
       csrf: true,
-      body: mappingSchema,
+      body: draftReviewBody,
     },
   );
   router.delete(
@@ -462,7 +735,7 @@ export function importApi(db: PrismaClient, guards: Guards, docs: ApiDocs) {
     "/imports/confirm",
     "Confirm reviewed statement rows atomically",
     confirm,
-    (data, body, req, res) => {
+    async (data, body, req, res, { tx, workspace }) => {
       const staged =
         "previewId" in body
           ? drafts.reviewed(body.previewId, principal(res))
@@ -485,12 +758,19 @@ export function importApi(db: PrismaClient, guards: Guards, docs: ApiDocs) {
           throw invalid(
             "Acknowledge the extraction and reconciliation warnings before posting.",
           );
-        const issue = specIssue(staged.draft.spec, data);
-        if (issue) throw invalid(issue);
+        const mismatch = destinationIssue(
+          data,
+          staged.review.spec,
+          staged.draft.pdf,
+        );
+        if (mismatch !== staged.review.acknowledgedMismatch)
+          throw invalid(
+            "The destination account details changed. Review the statement again.",
+          );
       }
       const synthetic = "spec" in body ? extract(data, body.spec) : undefined;
       const review = staged
-        ? makeReview(staged.review.extraction, staged.draft.spec, data)
+        ? makeReview(staged.review.extraction, staged.review.spec, data)
         : synthetic?.review;
       if (!review) {
         const demo = synthetic?.demo;
@@ -539,15 +819,36 @@ export function importApi(db: PrismaClient, guards: Guards, docs: ApiDocs) {
         batchId,
         importedAt: new Date().toISOString(),
       });
-      return typeof saved === "string"
-        ? saved
-        : {
-            ...saved,
-            result: {
-              id: batchId,
-              posted: saved.data.transactions.length - data.transactions.length,
-            },
-          };
+      if (typeof saved === "string") return saved;
+      const savedVersion =
+        "savedPdfVersion" in body ? body.savedPdfVersion : undefined;
+      if (staged?.draft.savedPdfId) {
+        if (savedVersion === undefined)
+          throw invalid("Save your latest PDF review before importing.");
+        await checkpoints.remove(
+          tx,
+          workspace,
+          staged.draft.savedPdfId,
+          savedVersion,
+        );
+      } else if (savedVersion !== undefined)
+        throw invalid("Restore the saved PDF before importing.");
+      const posted = saved.data.transactions.length - data.transactions.length;
+      const duplicates =
+        saved.data.importBatches.find((batch) => batch.id === batchId)
+          ?.skippedDuplicates ?? 0;
+      const covered =
+        (staged?.review.summary.extracted ?? rows.length) +
+        (staged?.review.summary.completeness?.excludedByMapping ?? 0);
+      return {
+        ...saved,
+        result: {
+          id: batchId,
+          posted,
+          duplicates,
+          excluded: covered - posted - duplicates,
+        },
+      };
     },
     201,
   );

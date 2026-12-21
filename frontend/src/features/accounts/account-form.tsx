@@ -159,7 +159,13 @@ export function AccountForm({
             }
             readOnly={hasHistory}
             required
+            aria-describedby="account-opening-date-help"
           />
+          <small id="account-opening-date-help">
+            {hasHistory
+              ? "This date is fixed once the account has transaction history."
+              : "Enter the date the opening balance applies to. Transactions can be dated on or after this day."}
+          </small>
         </label>
         <label>
           Icon

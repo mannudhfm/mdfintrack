@@ -31,6 +31,10 @@ const configSchema = z.object({
     .string()
     .regex(/^[\da-f]{64}$/i)
     .optional(),
+  STATEMENT_DRAFT_SECRET: z
+    .string()
+    .regex(/^[\da-f]{64}$/i)
+    .optional(),
   TRUST_LOOPBACK_PROXY: z
     .enum(["true", "false"])
     .default("false")
