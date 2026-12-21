@@ -6,6 +6,7 @@ import {
 } from "@/app/api";
 import type { useAppStore } from "@/app/store";
 import type { StatementSpec } from "./statement-fixtures";
+import type { SavedPdfSummary } from "./saved-pdf-contract";
 import type { PdfJobStatus } from "./upload-contract";
 
 type Store = ReturnType<typeof useAppStore>;
@@ -70,15 +71,24 @@ export function uploadPdf(
   file: File,
   spec: StatementSpec,
   signal: AbortSignal,
+  draftId?: string,
 ) {
   const { accountId, institution, period, type } = spec;
   const query = new URLSearchParams({ accountId, institution, period, type });
-  return pdfRequest<PdfJobStatus>(store, "imports/pdf?" + query, {
-    method: "POST",
-    headers: { "Content-Type": "application/octet-stream" },
-    body: file,
-    signal,
-  });
+  if (draftId) query.set("draftId", draftId);
+  return pdfRequest<PdfJobStatus & { savedDraft?: SavedPdfSummary }>(
+    store,
+    "imports/pdf?" + query,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/octet-stream",
+        ...(draftId && { "X-Statement-Name": encodeURIComponent(file.name) }),
+      },
+      body: file,
+      signal,
+    },
+  );
 }
 
 export function pdfStatus(store: Store, id: string, signal: AbortSignal) {

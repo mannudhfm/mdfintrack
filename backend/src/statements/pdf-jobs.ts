@@ -14,6 +14,7 @@ type Job = Owner & {
   id: string;
   spec: StatementSpec;
   digest: string;
+  savedPdfId?: string;
   raw?: Buffer;
   timer: NodeJS.Timeout;
   controller: AbortController;
@@ -36,6 +37,11 @@ const unavailable = () =>
   );
 const matches = (job: Job, owner: Owner) =>
   job.sessionId === owner.sessionId && job.workspaceId === owner.workspaceId;
+
+export function assertPdf(raw: Buffer) {
+  if (!/^%PDF-\d\.\d(?:\r|\n)/u.test(raw.subarray(0, 12).toString("ascii")))
+    throw invalid("Choose a valid PDF statement.");
+}
 
 export function pdfJobs(
   drafts: ReturnType<typeof statementDrafts>,
@@ -160,6 +166,7 @@ export function pdfJobs(
           spec: job.spec,
           digest: job.digest,
           format: "pdf",
+          savedPdfId: job.savedPdfId,
           tables: result.tables,
           pdf: result.layout,
         });
@@ -175,9 +182,8 @@ export function pdfJobs(
       });
   }
   return {
-    start(owner: Owner, spec: StatementSpec, raw: Buffer) {
-      if (!/^%PDF-\d\.\d(?:\r|\n)/u.test(raw.subarray(0, 12).toString("ascii")))
-        throw invalid("Choose a valid PDF statement.");
+    start(owner: Owner, spec: StatementSpec, raw: Buffer, savedPdfId?: string) {
+      assertPdf(raw);
       if (active >= limits.concurrentJobs) throw busy();
       const now = Date.now();
       for (const [id, entry] of recent)
@@ -204,6 +210,7 @@ export function pdfJobs(
         ...owner,
         id,
         spec,
+        savedPdfId,
         raw,
         digest: createHash("sha256").update(raw).digest("hex"),
         controller: new AbortController(),

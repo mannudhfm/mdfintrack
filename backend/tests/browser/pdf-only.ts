@@ -357,6 +357,33 @@ try {
               .uncheck();
             await page.getByText(/49 selected across all pages/).waitFor();
             await page
+              .getByRole("region", { name: "Saved PDF progress" })
+              .getByText(/^Draft saved at /)
+              .waitFor();
+            // Start a fresh browser session. The wizard and its File object are gone.
+            await page.context().clearCookies();
+            await page.reload();
+            await page.getByLabel("Email").fill(owner.email);
+            await page
+              .getByLabel("Password", { exact: true })
+              .fill(demoPassword);
+            await page
+              .getByRole("button", { name: "Sign in", exact: true })
+              .click();
+            await page.getByText(/49 selected/).waitFor();
+            await page.getByRole("button", { name: "Resume draft" }).click();
+            await page
+              .getByText(/49 previously selected rows are still selected/)
+              .waitFor({ timeout: 60_000 })
+              .catch(async (error) => {
+                console.error(await page.getByRole("alert").allTextContents());
+                console.error(await page.getByRole("status").allTextContents());
+                console.error(
+                  await page.getByRole("heading").allTextContents(),
+                );
+                throw error;
+              });
+            await page
               .getByRole("button", { name: "Review confirmation" })
               .click();
             assert(uploadId);
@@ -389,7 +416,7 @@ try {
             await page
               .getByText(/49 previously selected rows are still selected/)
               .waitFor({ timeout: 60_000 });
-            assert.equal(uploads, 2);
+            assert.equal(uploads, 1);
             assert.equal(confirmations, 1);
             await page
               .getByRole("combobox", { name: "Movement" })
@@ -410,8 +437,16 @@ try {
             await confirm.click();
             await page.getByText(/49 transactions saved/).waitFor();
             assert.equal(confirmations, 2);
+            const savedState = await page.evaluate(async () => {
+              const response = await fetch("/api/v1/imports/saved-pdf");
+              return {
+                status: response.status,
+                body: (await response.json()) as unknown,
+              };
+            });
+            assert.deepEqual(savedState, { status: 200, body: null });
             console.log(
-              "Restored 49 reviewed selections after server draft loss and posted once after confirmation",
+              "Resumed 49 choices after a new sign-in and preview loss, then posted once and consumed the draft",
             );
           }
           assert.deepEqual(errors, []);

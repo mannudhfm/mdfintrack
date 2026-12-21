@@ -2,6 +2,8 @@
 
 ## Statement analysis and review
 
+- Signed-in PDF uploads support one encrypted saved draft per workspace, with debounced versioned saves, **Resume draft**, **Save and exit**, and **Start new**. Resume re-extracts the original and reapplies matched row choices after sign-in. A draft expires seven days after the last save. Confirmation deletes it in the same transaction as the ledger write. Firefox restored 49 selections after a new sign-in and another server preview loss, then posted them once. The additive migration was applied to both local databases. [Statement workflow](STATEMENT_IMPORT.md#saved-pdf-drafts)
+
 - The signed-in import warns when the last checked session deadline is within five minutes. **Keep session active** checks and refreshes the session on request. The 30-minute inactivity policy and absolute session deadline still apply. [Statement workflow](STATEMENT_IMPORT.md)
 
 - An unavailable server draft can be restored from the file already in the open tab. The wizard carries forward matching reviewed classifications and selections, rechecks eligibility, and requires fresh confirmation. The server draft window is 60 minutes. Firefox verified restoration of 49 selected rows and one successful posting after explicit confirmation. [Statement workflow](STATEMENT_IMPORT.md)

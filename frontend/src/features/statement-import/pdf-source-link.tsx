@@ -1,7 +1,13 @@
 import { useEffect, useRef } from "react";
 import { Button } from "@/components/ui/button";
 
-export function PdfSourceLink({ file, page }: { file: File; page: number }) {
+export function PdfSourceLink({
+  file,
+  page,
+}: {
+  file: File | string;
+  page: number;
+}) {
   const preview = useRef<string>(undefined);
   useEffect(
     () => () => {
@@ -11,6 +17,18 @@ export function PdfSourceLink({ file, page }: { file: File; page: number }) {
     [file],
   );
 
+  if (typeof file === "string")
+    return (
+      <Button asChild variant="ghost">
+        <a
+          href={file + "#page=" + page}
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          Open PDF at page {page}
+        </a>
+      </Button>
+    );
   return (
     <Button
       type="button"

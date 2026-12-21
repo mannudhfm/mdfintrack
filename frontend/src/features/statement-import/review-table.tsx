@@ -421,7 +421,7 @@ export function ReviewTable({
   context: StatementContext;
   onChange: (rows: ReviewRow[]) => void;
   onChangeDestination?: () => void;
-  pdfFile?: File;
+  pdfFile?: File | string;
   summary?: ExtractionSummary;
 }) {
   const data = useAppSelector((state) => state.financial.data);

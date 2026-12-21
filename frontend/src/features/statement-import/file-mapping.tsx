@@ -385,7 +385,7 @@ export function ExtractionIssues({
 }: {
   summary: ExtractionSummary;
   pdf?: UploadPreview["pdf"];
-  file?: File;
+  file?: File | string;
   correct?: (candidate: ExtractionSummary["rejected"][number]) => void;
 }) {
   const [page, setPage] = useState(1);

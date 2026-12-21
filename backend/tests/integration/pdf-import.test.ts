@@ -7,6 +7,7 @@ import type {
   PdfJobStatus,
   UploadPreview,
 } from "../../../frontend/src/features/statement-import/upload-contract.js";
+import { purgeExpiredSavedPdfs } from "../../src/statements/saved-pdf.js";
 import { createApiFixture, demoPassword, origin } from "../support/api.js";
 import { api, asset, write, type Member } from "../support/finance.js";
 import {
@@ -74,6 +75,177 @@ const review = (owner: Member, preview: UploadPreview) =>
     "/imports/extract/" + preview.uploadId + "/review",
     preview.sheets[0]!.mapping,
   );
+
+it(
+  "scopes, versions, encrypts and discards saved PDF drafts without changing the ledger",
+  { timeout: 60_000 },
+  async () => {
+    const owner = await createOwner();
+    const stranger = await suite.register();
+    const draftId = randomUUID();
+    const path = "/imports/saved-pdf/" + draftId;
+    const file = await wrappedHeadingStatement().file;
+    const response = await owner.agent
+      .post(jobs)
+      .query({ ...query, draftId })
+      .set("Origin", origin)
+      .set("X-CSRF-Token", owner.csrf)
+      .set("X-Statement-Name", "Fictional.pdf")
+      .type("application/octet-stream")
+      .send(file)
+      .expect(202);
+    expect(response.body.savedDraft).toMatchObject({
+      id: draftId,
+      version: 0,
+      selectedCount: 0,
+    });
+    const row = await suite.db.prisma.savedPdfDraft.findFirstOrThrow({
+      where: { workspace_id: owner.user.workspaceId, id: draftId },
+    });
+    expect(Buffer.from(row.file_bytes).subarray(0, 5).toString()).not.toBe(
+      "%PDF-",
+    );
+    expect(
+      Buffer.from(row.review_bytes).includes(Buffer.from("Fictional.pdf")),
+    ).toBe(false);
+    await stranger.agent.get(api + "/imports/saved-pdf").expect(200, null);
+    await stranger.agent.get(api + path + "/source").expect(404);
+    await stranger.agent
+      .post(api + path + "/resume")
+      .set("Origin", origin)
+      .set("X-CSRF-Token", stranger.csrf)
+      .expect(404);
+    const ready = await status(owner, response.body.id);
+    if (ready.state !== "ready")
+      throw Error("Saved PDF fixture did not extract");
+    const { data } = (await review(owner, ready.preview).expect(200)).body;
+    const rowToSave = data.rows.find(
+      (item: { direction: string }) => item.direction === "debit",
+    );
+    const save = {
+      version: 0,
+      requestId: randomUUID(),
+      progress: {
+        accountId: "bank",
+        mapping: ready.preview.sheets[0]!.mapping,
+        reviewRevision: 1,
+        edits: [
+          {
+            rowId: rowToSave.rowId,
+            anchor: rowToSave.sourceAnchor,
+            selected: true,
+            classStatus: "Reviewed",
+            type: "expense",
+            categoryId: "category-food-groceries",
+            subcategoryId: "",
+            eventId: "",
+            counterpartId: "",
+            originalId: "",
+            keepSeparate: false,
+          },
+        ],
+      },
+    };
+    const updated = (await write(owner, "patch", path, save).expect(200)).body;
+    expect(updated).toMatchObject({ version: 1, selectedCount: 1 });
+    await write(owner, "patch", path, save).expect(200, updated);
+    await write(owner, "patch", path, {
+      ...save,
+      requestId: randomUUID(),
+    }).expect(409);
+    await write(stranger, "patch", path, save).expect(404);
+    await owner.agent
+      .get(api + "/workspace")
+      .expect(200)
+      .expect(({ body }) => {
+        expect(body.revision).toBe(1);
+      });
+    const second = request.agent(suite.restartApp());
+    const csrf = (await second.get(api + "/auth/csrf").expect(200)).body
+      .csrfToken as string;
+    const login = await second
+      .post(api + "/auth/login")
+      .set("Origin", origin)
+      .set("X-CSRF-Token", csrf)
+      .send({ email: owner.email, password: demoPassword })
+      .expect(200);
+    const reopened = {
+      ...owner,
+      agent: second,
+      csrf: login.body.csrfToken as string,
+    };
+    const resumed = (
+      await write(reopened, "post", path + "/resume").expect(202)
+    ).body;
+    expect(resumed.review.summary).toMatchObject({
+      id: draftId,
+      version: 1,
+      selectedCount: 1,
+    });
+    expect(resumed.review.progress.edits).toEqual(save.progress.edits);
+    const extracted = await status(reopened, resumed.job.id);
+    if (extracted.state !== "ready")
+      throw Error("Restored PDF fixture did not extract");
+    const restoredReview = (
+      await review(reopened, extracted.preview).expect(200)
+    ).body.data;
+    const restoredRow = restoredReview.rows.find(
+      (item: { rowId: string }) => item.rowId === rowToSave.rowId,
+    );
+    expect(restoredRow.sourceAnchor).toBe(rowToSave.sourceAnchor);
+    await write(
+      reopened,
+      "post",
+      "/imports/confirm",
+      {
+        previewId: restoredReview.context.previewId,
+        savedPdfVersion: 0,
+        acknowledgeIssues: true,
+        rows: [
+          {
+            rowId: rowToSave.rowId,
+            selected: true,
+            type: "expense",
+            categoryId: "category-food-groceries",
+          },
+        ],
+      },
+      1,
+    ).expect(409);
+    expect(
+      await suite.db.prisma.ledgerTransaction.count({
+        where: { workspace_id: owner.user.workspaceId },
+      }),
+    ).toBe(0);
+    await write(reopened, "delete", path, { version: 0 }).expect(409);
+    await write(reopened, "delete", path, { version: 1 }).expect(204);
+    await reopened.agent.get(api + path + "/source").expect(404);
+
+    const expiredId = randomUUID();
+    await reopened.agent
+      .post(jobs)
+      .query({ ...query, draftId: expiredId })
+      .set("Origin", origin)
+      .set("X-CSRF-Token", reopened.csrf)
+      .type("application/octet-stream")
+      .send(file)
+      .expect(202);
+    await suite.db.prisma.savedPdfDraft.update({
+      where: { workspace_id: owner.user.workspaceId, id: expiredId },
+      data: { saved_at: new Date(0), expires_at: new Date(1) },
+    });
+    await reopened.agent.get(api + "/imports/saved-pdf").expect(200, null);
+    await reopened.agent
+      .get(api + "/imports/saved-pdf/" + expiredId + "/source")
+      .expect(404);
+    await purgeExpiredSavedPdfs(suite.db.prisma);
+    expect(
+      await suite.db.prisma.savedPdfDraft.count({
+        where: { workspace_id: owner.user.workspaceId },
+      }),
+    ).toBe(0);
+  },
+);
 
 it(
   "resolves a mismatched PDF destination on the same cross-month draft and excludes a reimport",

@@ -29,6 +29,7 @@ type Draft = Owner & {
   digest: string;
   tables: Table[];
   pdf?: PdfLayout;
+  savedPdfId?: string;
   review?: Review;
   timer: NodeJS.Timeout;
   expiresAt: number;

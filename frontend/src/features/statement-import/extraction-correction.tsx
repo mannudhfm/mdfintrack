@@ -13,7 +13,7 @@ export function ExtractionCorrection({
   save,
 }: {
   candidate: ExtractionSummary["rejected"][number];
-  file?: File;
+  file?: File | string;
   pending: boolean;
   issue: string;
   cancel: () => void;

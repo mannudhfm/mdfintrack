@@ -41,6 +41,13 @@ Backup preview accepts the operation mode and JSON envelope, then returns a norm
 - PostgreSQL statements in financial reads and writes have a 12-second cancellation limit. A canceled statement returns HTTP 503 with `QUERY_TIMEOUT`. Retry an uncertain write with its original idempotency key.
 - `POST /imports/review` reviews synthetic fixtures. The binary upload endpoints review actual CSV and XLSX files. Both workflows reuse the shared confirmation and safe undo commands. [File workflow](STATEMENT_IMPORT.md)
 
+## Saved PDFs
+
+- `GET /imports/saved-pdf` returns the workspace's saved draft summary or null. `POST /imports/pdf` accepts the optional UUID query parameter `draftId` and an encoded `X-Statement-Name` header to save the original PDF. Uploads without a draft ID use session-bound extraction.
+- `PATCH /imports/saved-pdf/{id}` accepts `version`, `requestId` and `progress`. It compares the draft version and supports replay of the latest successful request. A stale draft version returns 409. Saves keep the ledger revision intact.
+- `POST /imports/saved-pdf/{id}/resume` returns the saved choices and starts a new session-bound PDF job. `GET /imports/saved-pdf/{id}/source` opens the authorized PDF. `DELETE /imports/saved-pdf/{id}` takes a draft version and deletes the saved file after confirmation in the app.
+- Confirming a saved PDF requires the current `savedPdfVersion` and the ledger revision. The ledger write and draft deletion commit together. An idempotent replay returns the original receipt.
+
 ## Binary statement uploads
 
 1. `POST /imports/extract` takes `format` (`csv` or `xlsx`), `accountId`, `institution`, `period` (`YYYY-MM`), and `type` (`bank` or `credit`) as query parameters. Send the file bytes using `Content-Type: application/octet-stream`. The request limit is 4 MiB. The 201 response includes `uploadId`, sheet details, representative cells, and suggested mappings. Cookies, exact origin, and CSRF are required.

@@ -24,6 +24,7 @@ import type {
 
 export type ReviewRow = ExtractedRow & {
   sourceDate?: string;
+  sourceAnchor?: string;
   sourceMerchant?: string;
   suggestion?: Suggestion;
   rememberMerchant?: boolean;
@@ -49,6 +50,7 @@ export type StatementContext = StatementSpec & {
   name: string;
   previewId?: string;
   previewRevision?: number;
+  savedPdfVersion?: number;
   acknowledgeIssues?: boolean;
 };
 export type ImportRequest = {

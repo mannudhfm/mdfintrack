@@ -243,6 +243,7 @@ export function advancedApi(
   docs: ApiDocs,
   logger: Logger,
   development: boolean,
+  draftSecret: string,
 ) {
   const router = Router();
   const { read, write, view } = financeRoutes(router, db, guards, docs);
@@ -572,7 +573,7 @@ export function advancedApi(
     201,
   );
 
-  router.use(importApi(db, guards, docs, logger, development));
+  router.use(importApi(db, guards, docs, logger, development, draftSecret));
 
   read(
     "/budgets",

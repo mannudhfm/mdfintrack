@@ -258,6 +258,7 @@ export function StatementImportPage() {
           name,
           previewId,
           previewRevision,
+          savedPdfVersion,
           acknowledgeIssues,
           ...spec
         } = selection.context;
@@ -288,6 +289,7 @@ export function StatementImportPage() {
             previewId
               ? {
                   previewId,
+                  savedPdfVersion,
                   acknowledgeIssues: Boolean(acknowledgeIssues),
                   rows,
                 }
